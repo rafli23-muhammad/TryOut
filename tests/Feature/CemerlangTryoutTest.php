@@ -875,6 +875,113 @@ class CemerlangTryoutTest extends TestCase
         $res->assertStatus(200);
         $res->assertSee('Sisa Waktu');
     }
+
+    public function test_snbt_and_tka_sd_smp_sma_categories_separated()
+    {
+        $studentSession = [
+            'student_id' => 'usr_student_01',
+            'student_name' => 'Budi Pratama Santoso',
+            'student_email' => 'siswa@cemerlang.com',
+        ];
+
+        $res = $this->withSession($studentSession)->get('/student/catalog');
+        $res->assertStatus(200);
+        $res->assertSee('UTBK - SNBT');
+        $res->assertSee('TKA SD');
+        $res->assertSee('TKA SMP');
+        $res->assertSee('TKA SMA');
+
+        // Admin creates a dedicated TKA SMP package with max 2 attempts
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+        $createRes = $this->withSession($adminSession)->post('/admin/packages', [
+            'title' => 'Latihan TKA SMP Khusus',
+            'category' => 'TKA SMP',
+            'description' => 'Paket TKA SMP',
+            'duration_minutes' => 45,
+            'passing_grade' => 650,
+            'price' => 0,
+            'max_violations' => 3,
+            'max_attempts' => 2,
+            'is_active' => '1',
+        ]);
+        $createRes->assertRedirect('/admin/packages');
+
+        $data = TryoutDataStore::read();
+        $created = collect($data['packages'])->firstWhere('title', 'Latihan TKA SMP Khusus');
+        $this->assertNotNull($created);
+        $this->assertEquals('TKA SMP', $created['category']);
+        $this->assertEquals(2, $created['max_attempts']);
+    }
+
+    public function test_max_two_attempts_per_package_and_answer_key_anti_screenshot_and_charts()
+    {
+        $studentSession = [
+            'student_id' => 'usr_student_01',
+            'student_name' => 'Budi Pratama Santoso',
+            'student_email' => 'siswa@cemerlang.com',
+        ];
+
+        // Attempt 1 on pkg_utbk_2026
+        $start1 = $this->withSession($studentSession)->get('/exam/pkg_utbk_2026');
+        $start1->assertStatus(200);
+        $start1->assertSee('anti-ss-watermark-grid');
+        $start1->assertSee('getDisplayMedia');
+
+        $data = TryoutDataStore::read();
+        $session1 = end($data['exam_sessions']);
+        $this->assertEquals(1, $session1['attempt_number']);
+
+        $submit1 = $this->withSession($studentSession)->post('/exam/' . $session1['id'] . '/submit', [
+            'answers' => ['q_utbk_01' => 'C'],
+        ]);
+        $submit1->assertRedirect('/exam/' . $session1['id'] . '/result');
+
+        // Attempt 2 on pkg_utbk_2026
+        $start2 = $this->withSession($studentSession)->get('/exam/pkg_utbk_2026');
+        $start2->assertStatus(200);
+
+        $data = TryoutDataStore::read();
+        $session2 = end($data['exam_sessions']);
+        $this->assertNotEquals($session1['id'], $session2['id']);
+        $this->assertEquals(2, $session2['attempt_number']);
+
+        $submit2 = $this->withSession($studentSession)->post('/exam/' . $session2['id'] . '/submit', [
+            'answers' => ['q_utbk_01' => 'C', 'q_utbk_03' => 'Benar'],
+        ]);
+        $submit2->assertRedirect('/exam/' . $session2['id'] . '/result');
+
+        // Attempt 3 MUST be blocked (max 2 attempts reached)
+        $start3 = $this->withSession($studentSession)->get('/exam/pkg_utbk_2026');
+        $start3->assertRedirect('/student/dashboard');
+        $start3->assertSessionHas('warning');
+
+        // Student STILL can view answer keys, explanations, anti-screenshot shield & charts on result page
+        $resultRes = $this->withSession($studentSession)->get('/exam/' . $session2['id'] . '/result');
+        $resultRes->assertStatus(200);
+        $resultRes->assertSee('Kunci Jawaban');
+        $resultRes->assertSee('Anti-Screenshot Aktif');
+        $resultRes->assertSee('readonly-ss-curtain');
+        $resultRes->assertSee('resultAnswerDoughnutChart');
+        $resultRes->assertSee('resultAttemptCompareChart');
+
+        // Student dashboard displays limit status & score progression charts
+        $dashRes = $this->withSession($studentSession)->get('/student/dashboard');
+        $dashRes->assertStatus(200);
+        $dashRes->assertSee('Kesempatan: 2/2');
+        $dashRes->assertSee('studentScoreTrendChart');
+        $dashRes->assertSee('studentCategoryBestChart');
+
+        // Admin dashboard & reports display score analytics charts
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+        $adminDash = $this->withSession($adminSession)->get('/admin/dashboard');
+        $adminDash->assertStatus(200);
+        $adminDash->assertSee('adminDashboardCategoryChart');
+
+        $adminRep = $this->withSession($adminSession)->get('/admin/reports');
+        $adminRep->assertStatus(200);
+        $adminRep->assertSee('adminReportDistributionChart');
+        $adminRep->assertSee('adminReportPassDoughnutChart');
+    }
 }
 
 

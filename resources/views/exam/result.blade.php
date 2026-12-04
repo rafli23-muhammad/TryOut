@@ -3,14 +3,37 @@
 @section('title', 'Hasil Evaluasi & Pembahasan Try Out - Bimbel Cemerlang')
 
 @section('content')
-<div class="max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-6 sm:space-y-8">
+@include('partials.anti_screenshot', ['mode' => 'readonly'])
+
+<div class="max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-6 sm:space-y-8 anti-ss-content-blur">
 
     <!-- 1. Score & Passing Grade Evaluation Banner -->
     @php
         $isPassed = !empty($session['is_passed']);
         $score = $session['score'] ?? 0;
         $passingGrade = $session['passing_grade'] ?? ($package['passing_grade'] ?? 70);
+        $attemptsList = $packageAttempts ?? collect([$session]);
+        $attemptNo = $session['attempt_number'] ?? 1;
+        $maxAttempts = (int) ($package['max_attempts'] ?? 2);
     @endphp
+
+    @if($attemptsList->count() > 1)
+        <div class="bg-white rounded-2xl p-4 shadow-sm border border-blue-200 flex flex-wrap items-center justify-between gap-3">
+            <div class="text-xs font-extrabold text-[#1F366A] flex items-center gap-2">
+                <i class="fa-solid fa-clock-rotate-left text-[#FFBE2A]"></i>
+                <span>Riwayat Pengerjaan Paket Ini ({{ $attemptsList->count() }}/{{ $maxAttempts }}x):</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                @foreach($attemptsList as $aIdx => $attItem)
+                    @php $isCurrent = ($attItem['id'] === $session['id']); @endphp
+                    <a href="{{ url('/exam/' . $attItem['id'] . '/result') }}"
+                       class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition {{ $isCurrent ? 'bg-[#1F366A] text-[#FFBE2A] shadow' : 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">
+                        Percobaan #{{ $attItem['attempt_number'] ?? ($aIdx + 1) }} ({{ $attItem['score'] ?? 0 }})
+                    </a>
+                @endforeach
+            </div>
+        </div>
+    @endif
 
     <div class="rounded-2xl sm:rounded-3xl p-5 sm:p-8 shadow-2xl text-white relative overflow-hidden border-2 sm:border-4 {{ $isPassed ? 'bg-gradient-to-r from-emerald-800 via-teal-900 to-[#1F366A] border-[#FFBE2A]' : 'bg-gradient-to-r from-rose-900 via-slate-900 to-[#1F366A] border-rose-400' }}">
         <div class="flex flex-col md:flex-row items-center justify-between gap-6 relative z-10">
@@ -186,10 +209,39 @@
         </div>
     </div>
 
+    <!-- Grafik Analisis Nilai & Penguasaan Materi -->
+    <div class="grid grid-cols-1 {{ $attemptsList->count() > 1 ? 'md:grid-cols-3' : 'md:grid-cols-2' }} gap-6">
+        <div class="bg-white rounded-3xl p-5 sm:p-6 shadow-md border border-slate-200">
+            <h3 class="text-sm font-black text-[#1F366A] mb-1">Grafik Komposisi Jawaban</h3>
+            <p class="text-[11px] text-slate-500 mb-3">Perbandingan Benar, Salah, dan Tidak Dijawab</p>
+            <div class="relative h-52">
+                <canvas id="resultAnswerDoughnutChart"></canvas>
+            </div>
+        </div>
+
+        <div class="bg-white rounded-3xl p-5 sm:p-6 shadow-md border border-slate-200">
+            <h3 class="text-sm font-black text-[#1F366A] mb-1">Grafik Akurasi per Tingkat Kesulitan</h3>
+            <p class="text-[11px] text-slate-500 mb-3">Persentase jawaban benar untuk Mudah, Sedang, dan Sukar</p>
+            <div class="relative h-52">
+                <canvas id="resultDifficultyBarChart"></canvas>
+            </div>
+        </div>
+
+        @if($attemptsList->count() > 1)
+            <div class="bg-white rounded-3xl p-5 sm:p-6 shadow-md border border-amber-300">
+                <h3 class="text-sm font-black text-[#1F366A] mb-1">Grafik Perbandingan Percobaan</h3>
+                <p class="text-[11px] text-slate-500 mb-3">Progres Percobaan #1 vs Percobaan #2 terhadap Passing Grade</p>
+                <div class="relative h-52">
+                    <canvas id="resultAttemptCompareChart"></canvas>
+                </div>
+            </div>
+        @endif
+    </div>
+
     <!-- Quick Navigation & Filter for Discussion -->
     <div class="flex flex-col sm:flex-row items-center justify-between gap-4 bg-white p-4 rounded-2xl shadow-sm border border-slate-200">
-        <div class="flex items-center space-x-2">
-            <span class="text-xs font-bold text-slate-600">Filter Pembahasan:</span>
+        <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-bold text-slate-600">Filter Kunci &amp; Pembahasan:</span>
             <button onclick="filterExplanations('all')" class="btn-filter active px-3 py-1.5 rounded-xl text-xs font-bold bg-[#1F366A] text-white" id="filter-all">
                 Semua Soal ({{ count($questions) }})
             </button>
@@ -201,10 +253,10 @@
             </button>
         </div>
 
-        <div class="flex items-center space-x-2">
-            <button onclick="window.print()" class="px-3.5 py-1.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50">
-                <i class="fa-solid fa-print mr-1"></i> Cetak Hasil
-            </button>
+        <div class="flex flex-wrap items-center gap-2">
+            <span class="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] font-extrabold text-amber-900 inline-flex items-center">
+                <i class="fa-solid fa-shield-halved mr-1.5 text-amber-600"></i> Anti-Screenshot Aktif
+            </span>
             <a href="{{ url('/student/dashboard') }}" class="btn-cemerlang-navy px-4 py-1.5 rounded-xl text-xs font-bold">
                 Kembali ke Dashboard
             </a>
@@ -389,11 +441,21 @@
                     @endif
                 </div>
 
-                <!-- Kotak Pembahasan Lengkap & Rumus per Nomor -->
-                <div class="bg-[#FFF7E9] rounded-2xl p-4 sm:p-5 border-2 border-amber-300 text-xs sm:text-sm text-[#1F366A]">
-                    <div class="flex items-center space-x-2 font-black text-[#1F366A] uppercase tracking-wider text-xs mb-2">
-                        <i class="fa-solid fa-lightbulb text-[#FFBE2A] text-base"></i>
-                        <span>Pembahasan Lengkap & Rumus:</span>
+                <!-- Kotak Kunci Jawaban & Pembahasan Lengkap per Nomor -->
+                @php
+                    $keySummary = is_array($correctAnswer)
+                        ? collect($correctAnswer)->map(fn($v, $k) => is_numeric($k) ? (($k + 1) . ': ' . $v) : $v)->implode(', ')
+                        : (string) $correctAnswer;
+                @endphp
+                <div class="bg-[#FFF7E9] rounded-2xl p-4 sm:p-5 border-2 border-amber-300 text-xs sm:text-sm text-[#1F366A] space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center space-x-2 font-black text-[#1F366A] uppercase tracking-wider text-xs">
+                            <i class="fa-solid fa-lightbulb text-[#FFBE2A] text-base"></i>
+                            <span>Kunci Jawaban &amp; Pembahasan:</span>
+                        </div>
+                        <span class="inline-flex items-center gap-1.5 bg-emerald-100 text-emerald-900 border border-emerald-300 px-3 py-1 rounded-full text-xs font-black">
+                            <i class="fa-solid fa-key text-emerald-700"></i> Kunci: {{ $keySummary }}
+                        </span>
                     </div>
                     <div class="text-slate-800 leading-relaxed font-normal math-content space-y-2">
                         {!! nl2br(preg_replace('/\*\*(.*?)\*\*/', '<b>$1</b>', e($q['explanation'] ?? 'Pembahasan belum tersedia untuk soal ini.'))) !!}
@@ -405,6 +467,7 @@
 </div>
 
 @push('scripts')
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <script>
     function filterExplanations(type) {
         const cards = document.querySelectorAll('.question-card');
@@ -432,6 +495,118 @@
             }
         });
     }
+
+    document.addEventListener('DOMContentLoaded', function() {
+        const dCtx = document.getElementById('resultAnswerDoughnutChart');
+        if (dCtx) {
+            new Chart(dCtx, {
+                type: 'doughnut',
+                data: {
+                    labels: ['Benar', 'Salah', 'Tidak Dijawab'],
+                    datasets: [{
+                        data: [
+                            {{ (int) ($session['correct_count'] ?? 0) }},
+                            {{ (int) ($session['wrong_count'] ?? 0) }},
+                            {{ (int) ($session['empty_count'] ?? 0) }}
+                        ],
+                        backgroundColor: ['#10B981', '#F43F5E', '#94A3B8'],
+                        borderWidth: 2,
+                        borderColor: '#FFFFFF'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    cutout: '62%',
+                    plugins: {
+                        legend: {
+                            position: 'bottom',
+                            labels: { font: { size: 11, weight: 'bold' } }
+                        }
+                    }
+                }
+            });
+        }
+
+        const diffCtx = document.getElementById('resultDifficultyBarChart');
+        if (diffCtx) {
+            const mPct = {{ ($mudah['total'] ?? 0) > 0 ? round((($mudah['correct'] ?? 0) / $mudah['total']) * 100) : 0 }};
+            const sPct = {{ ($sedang['total'] ?? 0) > 0 ? round((($sedang['correct'] ?? 0) / $sedang['total']) * 100) : 0 }};
+            const hPct = {{ ($sukar['total'] ?? 0) > 0 ? round((($sukar['correct'] ?? 0) / $sukar['total']) * 100) : 0 }};
+
+            new Chart(diffCtx, {
+                type: 'bar',
+                data: {
+                    labels: ['Mudah (1.0x)', 'Sedang (1.6x)', 'Sukar (2.4x)'],
+                    datasets: [{
+                        label: 'Akurasi (%)',
+                        data: [mPct, sPct, hPct],
+                        backgroundColor: ['#10B981', '#3B82F6', '#F59E0B'],
+                        borderRadius: 8,
+                        maxBarThickness: 42
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            max: 100,
+                            ticks: { callback: v => v + '%' }
+                        },
+                        x: { grid: { display: false } }
+                    }
+                }
+            });
+        }
+
+        const cmpCtx = document.getElementById('resultAttemptCompareChart');
+        if (cmpCtx) {
+            @php
+                $attLabelsData = $attemptsList->values()->map(fn($a, $i) => 'Percobaan #' . ($a['attempt_number'] ?? ($i + 1)))->all();
+                $attScoresData = $attemptsList->values()->map(fn($a) => (float) ($a['score'] ?? 0))->all();
+            @endphp
+            const attLabels = {!! json_encode($attLabelsData) !!};
+            const attScores = {!! json_encode($attScoresData) !!};
+            const pgVal = {{ (float) $passingGrade }};
+
+            new Chart(cmpCtx, {
+                type: 'bar',
+                data: {
+                    labels: attLabels,
+                    datasets: [
+                        {
+                            label: 'Skor IRT',
+                            data: attScores,
+                            backgroundColor: ['#1F366A', '#FFBE2A'],
+                            borderRadius: 8,
+                            maxBarThickness: 40
+                        },
+                        {
+                            label: 'Passing Grade',
+                            data: attLabels.map(() => pgVal),
+                            type: 'line',
+                            borderColor: '#10B981',
+                            borderDash: [5, 5],
+                            borderWidth: 2,
+                            pointRadius: 3
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { position: 'bottom', labels: { font: { size: 10 } } } },
+                    scales: {
+                        y: { beginAtZero: true, suggestedMax: 1000 },
+                        x: { grid: { display: false } }
+                    }
+                }
+            });
+        }
+    });
 </script>
 @endpush
 @endsection

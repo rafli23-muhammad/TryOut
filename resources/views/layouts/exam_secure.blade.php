@@ -86,17 +86,49 @@
 
         /* Anti-Screenshot CSS: Blackout on Print & Save to PDF */
         @media print {
-            html, body {
+            html, body, body * {
                 display: none !important;
                 visibility: hidden !important;
+            }
+            body::after {
+                content: "Pencetakan & Save PDF dinonaktifkan pada Ruang Ujian Bimbel Cemerlang." !important;
+                display: block !important;
+                visibility: visible !important;
             }
         }
 
         /* Obscuring curtain when window loses focus (Snipping tool / screenshot app trigger) */
-        .window-obscured {
-            filter: blur(28px) grayscale(100%) !important;
+        .window-obscured, body.anti-ss-blackout .exam-protected-container {
+            filter: blur(32px) grayscale(100%) brightness(0.1) !important;
+            opacity: 0.03 !important;
             pointer-events: none !important;
             user-select: none !important;
+        }
+
+        /* Dynamic Identity Tiled Watermark Overlay */
+        .anti-ss-watermark-grid {
+            position: fixed;
+            inset: 0;
+            z-index: 45;
+            pointer-events: none;
+            user-select: none;
+            overflow: hidden;
+            opacity: 0.055;
+            display: flex;
+            flex-wrap: wrap;
+            align-content: space-around;
+            justify-content: space-around;
+            gap: 3.5rem 2.5rem;
+            transform: rotate(-22deg) scale(1.25);
+        }
+
+        .anti-ss-watermark-item {
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: 0.06em;
+            color: #1F366A;
+            white-space: nowrap;
+            text-transform: uppercase;
         }
 
         /* Translucent Dynamic Anti-Leak Watermark Overlay */
@@ -116,10 +148,21 @@
 </head>
 <body class="h-full min-h-screen bg-[#FFF7E9] text-[#1F366A] flex flex-col antialiased select-none overflow-x-hidden" oncontextmenu="return false;" oncopy="return false;" oncut="return false;" onpaste="return false;" ondragstart="return false;" onselectstart="return false;">
 
-    @yield('content')
+    @php
+        $examWmText = trim(session('student_name', 'Peserta') . (session('student_email') ? ' • ' . session('student_email') : '') . ' • UJIAN RESMI BIMBEL CEMERLANG');
+    @endphp
+    <div class="anti-ss-watermark-grid" aria-hidden="true">
+        @for($i = 0; $i < 24; $i++)
+            <span class="anti-ss-watermark-item">{{ $examWmText }}</span>
+        @endfor
+    </div>
+
+    <div class="exam-protected-container flex-1 flex flex-col">
+        @yield('content')
+    </div>
 
     <!-- Anti-Screenshot / Blur Veil Shield (Protects against Snipping Tool / Screen Capture) -->
-    <div id="screen-blur-shield" class="fixed inset-0 z-[140] hidden bg-[#132347]/95 backdrop-blur-2xl flex flex-col items-center justify-center p-6 text-center text-white transition-opacity duration-200">
+    <div id="screen-blur-shield" class="fixed inset-0 z-[140] hidden bg-[#0B1733] backdrop-blur-2xl flex flex-col items-center justify-center p-6 text-center text-white transition-opacity duration-75">
         <div class="w-20 h-20 rounded-full bg-[#FFBE2A] text-[#1F366A] flex items-center justify-center text-3xl mb-4 shadow-xl">
             <i class="fa-solid fa-eye-slash"></i>
         </div>
@@ -213,13 +256,25 @@
             function wipeClipboard() {
                 try {
                     if (navigator.clipboard && navigator.clipboard.writeText) {
-                        navigator.clipboard.writeText('');
+                        navigator.clipboard.writeText('Screenshot & salin soal dinonaktifkan oleh sistem ujian Bimbel Cemerlang.');
                     }
+                } catch (e) {}
+            }
+
+            // Block Screen Recording / Display Capture API
+            if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
+                try {
+                    navigator.mediaDevices.getDisplayMedia = function() {
+                        triggerTemporaryShield('Perekaman layar & berbagi layar dinonaktifkan selama ujian!');
+                        handleViolation('screenshot_attempt', 'Mencoba merekam / membagikan layar ujian');
+                        return Promise.reject(new DOMException('Screen capture is disabled', 'NotAllowedError'));
+                    };
                 } catch (e) {}
             }
 
             function triggerTemporaryShield(msg = 'Tangkapan layar dinonaktifkan pada lembar ujian') {
                 const shield = document.getElementById('screen-blur-shield');
+                document.body.classList.add('anti-ss-blackout');
                 if (shield) {
                     shield.classList.remove('hidden');
                     wipeClipboard();
@@ -228,8 +283,9 @@
                         // Keep hidden only if window has focus
                         if (document.hasFocus()) {
                             shield.classList.add('hidden');
+                            document.body.classList.remove('anti-ss-blackout');
                         }
-                    }, 1200);
+                    }, 1400);
                 }
             }
 
@@ -242,9 +298,15 @@
                     triggerTemporaryShield();
                     handleViolation('screenshot_attempt', 'Mencoba melakukan tangkapan layar (PrintScreen)');
                 }
-            });
+            }, true);
 
             window.addEventListener('keydown', function(e) {
+                // Early intercept on Windows/Command key before Snipping Tool (Win+Shift+S / Cmd+Shift+3/4/5) executes
+                if (e.key === 'Meta' || e.key === 'OS') {
+                    triggerTemporaryShield('Tombol sistem / tangkapan layar dinonaktifkan saat ujian');
+                    return;
+                }
+
                 // PrintScreen key
                 if (isPrtScn(e)) {
                     wipeClipboard();
@@ -254,8 +316,8 @@
                     return false;
                 }
 
-                // Win + Shift + S (on Windows, often manifests as shift + s with meta/alt or blur)
-                if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'S' || e.key === 's')) {
+                // Win+Shift+S / Ctrl+Shift+S / macOS Cmd+Shift+3/4/5/6
+                if ((e.metaKey || e.ctrlKey) && e.shiftKey && ['S', 's', '3', '4', '5', '6'].includes(e.key)) {
                     e.preventDefault();
                     wipeClipboard();
                     triggerTemporaryShield();
@@ -295,8 +357,7 @@
                 // Ctrl+P (Print Page)
                 if (e.ctrlKey && (e.key === 'p' || e.key === 'P')) {
                     e.preventDefault();
-                    wipeClipboard();
-                    showSecurityToast('Fitur cetak halaman dinonaktifkan');
+                    triggerTemporaryShield('Fitur cetak halaman dinonaktifkan');
                     return false;
                 }
 
@@ -364,16 +425,22 @@
 
             window.recordExamViolation = handleViolation;
 
+            window.addEventListener('beforeprint', function() {
+                triggerTemporaryShield('Pencetakan halaman dinonaktifkan');
+            });
+
             // Show blur curtain whenever window loses focus (e.g. Snipping tool, alt-tab, dual monitor screen recording)
             const shieldEl = document.getElementById('screen-blur-shield');
             shieldEl?.addEventListener('click', function() {
                 window.focus();
                 shieldEl.classList.add('hidden');
+                document.body.classList.remove('anti-ss-blackout');
             });
 
             window.addEventListener('blur', function() {
                 if (window.examSubmitted) return;
                 wipeClipboard();
+                document.body.classList.add('anti-ss-blackout');
                 if (shieldEl) {
                     shieldEl.classList.remove('hidden');
                 }
@@ -383,6 +450,7 @@
             window.addEventListener('focus', function() {
                 if (shieldEl && !document.getElementById('violation-modal')?.classList.contains('hidden') === false) {
                     shieldEl.classList.add('hidden');
+                    document.body.classList.remove('anti-ss-blackout');
                 }
             });
 
@@ -390,6 +458,7 @@
                 if (window.examSubmitted) return;
                 if (document.visibilityState === 'hidden') {
                     wipeClipboard();
+                    document.body.classList.add('anti-ss-blackout');
                     if (shieldEl) {
                         shieldEl.classList.remove('hidden');
                     }
@@ -398,12 +467,14 @@
                     if (shieldEl) {
                         shieldEl.classList.add('hidden');
                     }
+                    document.body.classList.remove('anti-ss-blackout');
                 }
             });
 
             document.getElementById('btn-ack-violation')?.addEventListener('click', function() {
                 document.getElementById('violation-modal')?.classList.add('hidden');
                 shieldEl?.classList.add('hidden');
+                document.body.classList.remove('anti-ss-blackout');
                 window.focus();
             });
 

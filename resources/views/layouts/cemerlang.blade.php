@@ -379,27 +379,27 @@
                     <div class="w-8 h-1 bg-[#FFBE2A] rounded-full mb-4"></div>
                     <ul class="text-xs space-y-3 text-slate-300">
                         <li>
-                            <a href="{{ url('/student/catalog') }}" class="hover:text-white transition flex items-center">
+                            <a href="{{ url('/student/catalog?cat=SNBT') }}" class="hover:text-white transition flex items-center">
                                 <i class="fa-solid fa-graduation-cap w-5 text-[#FFBE2A]"></i>
                                 <span>UTBK - SNBT (TPS & Literasi)</span>
                             </a>
                         </li>
                         <li>
-                            <a href="{{ url('/student/catalog') }}" class="hover:text-white transition flex items-center">
+                            <a href="{{ url('/student/catalog?cat=TKA+SD') }}" class="hover:text-white transition flex items-center">
+                                <i class="fa-solid fa-child-reaching w-5 text-[#FFBE2A]"></i>
+                                <span>TKA SD (Matematika & Literasi)</span>
+                            </a>
+                        </li>
+                        <li>
+                            <a href="{{ url('/student/catalog?cat=TKA+SMP') }}" class="hover:text-white transition flex items-center">
+                                <i class="fa-solid fa-book-open-reader w-5 text-[#FFBE2A]"></i>
+                                <span>TKA SMP (Matematika & IPA)</span>
+                            </a>
+                        </li>
+                        <li>
+                            <a href="{{ url('/student/catalog?cat=TKA+SMA') }}" class="hover:text-white transition flex items-center">
                                 <i class="fa-solid fa-atom w-5 text-[#FFBE2A]"></i>
-                                <span>TKA Saintek (Kemampuan Akademik)</span>
-                            </a>
-                        </li>
-                        <li>
-                            <a href="{{ url('/student/catalog') }}" class="hover:text-white transition flex items-center">
-                                <i class="fa-solid fa-landmark w-5 text-[#FFBE2A]"></i>
-                                <span>TKA Soshum (Kemampuan Akademik)</span>
-                            </a>
-                        </li>
-                        <li>
-                            <a href="{{ url('/student/catalog') }}" class="hover:text-white transition flex items-center">
-                                <i class="fa-solid fa-chart-line w-5 text-[#FFBE2A]"></i>
-                                <span>Penilaian IRT (Item Response Theory)</span>
+                                <span>TKA SMA (Saintek & Soshum)</span>
                             </a>
                         </li>
                     </ul>

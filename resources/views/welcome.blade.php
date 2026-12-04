@@ -15,7 +15,7 @@
             <!-- Badge pill -->
             <div class="inline-flex items-center space-x-2.5 bg-white/15 backdrop-blur-md px-4 py-2 rounded-full border border-white/20 text-xs font-semibold text-white shadow-sm">
                 <span class="w-2.5 h-2.5 rounded-full bg-[#FFBE2A]"></span>
-                <span>Standar Resmi Ujian SNBT & TKA 2026 &bull; Penilaian IRT</span>
+                <span>Program Resmi SNBT &amp; TKA (SD, SMP, SMA) &bull; Penilaian IRT</span>
             </div>
 
             <!-- Hero Heading -->
@@ -26,7 +26,7 @@
 
             <!-- Subtitle -->
             <p class="text-sm sm:text-base text-blue-100/90 leading-relaxed max-w-xl font-normal">
-                Simulasi ujian berstandar nasional untuk persiapan SNBT dan TKA dengan pembobotan Item Response Theory (IRT), timer real-time auto-submit, evaluasi Passing Grade akurat, dan pembahasan komprehensif.
+                Simulasi ujian terpisah untuk <strong>UTBK-SNBT</strong>, <strong>TKA SD</strong>, <strong>TKA SMP</strong>, dan <strong>TKA SMA</strong> dengan pembobotan Item Response Theory (IRT), grafik analisis nilai, serta pembahasan lengkap.
             </p>
 
             <!-- Buttons matching reference -->

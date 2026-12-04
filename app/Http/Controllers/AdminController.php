@@ -39,6 +39,29 @@ class AdminController extends Controller
         $recentOrders = collect($data['orders'] ?? [])->sortByDesc('created_at')->take(5)->values();
         $recentSessions = collect($data['exam_sessions'] ?? [])->sortByDesc('started_at')->take(5)->values();
 
+        // Score Analytics for Admin Dashboard Charts
+        $submittedSessions = collect($data['exam_sessions'] ?? [])->where('status', 'submitted')->values();
+        $packagesMap = collect($data['packages'] ?? [])->keyBy('id');
+
+        $categoryScores = [
+            'SNBT' => [],
+            'TKA SD' => [],
+            'TKA SMP' => [],
+            'TKA SMA' => [],
+        ];
+        foreach ($submittedSessions as $sess) {
+            $pkg = $packagesMap->get($sess['package_id'] ?? '');
+            $cat = TryoutDataStore::normalizeCategory($pkg['category'] ?? '', $sess['package_title'] ?? ($pkg['title'] ?? ''));
+            $categoryScores[$cat][] = (float) ($sess['score'] ?? 0);
+        }
+
+        $chartCategoryLabels = array_keys($categoryScores);
+        $chartCategoryAvg = array_map(fn($scores) => count($scores) > 0 ? round(array_sum($scores) / count($scores), 1) : 0, array_values($categoryScores));
+        $chartCategoryCounts = array_map(fn($scores) => count($scores), array_values($categoryScores));
+
+        $passedCount = $submittedSessions->filter(fn($s) => !empty($s['is_passed']))->count();
+        $failedCount = $submittedSessions->count() - $passedCount;
+
         return view('admin.dashboard', compact(
             'totalPackages',
             'totalQuestions',
@@ -48,7 +71,12 @@ class AdminController extends Controller
             'activeSessions',
             'totalViolations',
             'recentOrders',
-            'recentSessions'
+            'recentSessions',
+            'chartCategoryLabels',
+            'chartCategoryAvg',
+            'chartCategoryCounts',
+            'passedCount',
+            'failedCount'
         ));
     }
 
@@ -76,6 +104,7 @@ class AdminController extends Controller
             'passing_grade' => 'required|numeric|min:0|max:1000',
             'price' => 'required|integer|min:0',
             'max_violations' => 'required|integer|min:1|max:10',
+            'max_attempts' => 'nullable|integer|min:1|max:10',
         ]);
 
         $data = TryoutDataStore::read();
@@ -88,6 +117,7 @@ class AdminController extends Controller
             'passing_grade' => (float) $request->input('passing_grade'),
             'price' => (int) $request->input('price'),
             'max_violations' => (int) $request->input('max_violations'),
+            'max_attempts' => (int) ($request->input('max_attempts') ?: 2),
             'is_active' => $request->boolean('is_active', true),
             'created_at' => date('Y-m-d H:i:s'),
         ];
@@ -110,6 +140,7 @@ class AdminController extends Controller
             'passing_grade' => 'required|numeric|min:0|max:1000',
             'price' => 'required|integer|min:0',
             'max_violations' => 'required|integer|min:1|max:10',
+            'max_attempts' => 'nullable|integer|min:1|max:10',
         ]);
 
         $data = TryoutDataStore::read();
@@ -124,6 +155,7 @@ class AdminController extends Controller
                 $pkg['passing_grade'] = (float) $request->input('passing_grade');
                 $pkg['price'] = (int) $request->input('price');
                 $pkg['max_violations'] = (int) $request->input('max_violations');
+                $pkg['max_attempts'] = (int) ($request->input('max_attempts') ?: ($pkg['max_attempts'] ?? 2));
                 $pkg['is_active'] = $request->boolean('is_active');
                 $found = true;
                 break;
@@ -988,7 +1020,45 @@ class AdminController extends Controller
         }
         $sessions = $sessions->sortByDesc('finished_at')->values();
 
-        return view('admin.reports', compact('packages', 'sessions', 'packageFilter'));
+        // Compute score chart statistics
+        $scores = $sessions->map(fn($s) => (float) ($s['score'] ?? 0));
+        $passedCount = $sessions->filter(fn($s) => !empty($s['is_passed']))->count();
+        $failedCount = $sessions->count() - $passedCount;
+
+        $distributionBuckets = [
+            '< 400' => 0,
+            '400 - 549' => 0,
+            '550 - 649' => 0,
+            '650 - 749' => 0,
+            '750 - 1000' => 0,
+        ];
+        foreach ($scores as $sc) {
+            if ($sc < 400) {
+                $distributionBuckets['< 400']++;
+            } elseif ($sc < 550) {
+                $distributionBuckets['400 - 549']++;
+            } elseif ($sc < 650) {
+                $distributionBuckets['550 - 649']++;
+            } elseif ($sc < 750) {
+                $distributionBuckets['650 - 749']++;
+            } else {
+                $distributionBuckets['750 - 1000']++;
+            }
+        }
+
+        $reportStats = [
+            'count' => $sessions->count(),
+            'avg_score' => $scores->count() > 0 ? round($scores->avg(), 1) : 0,
+            'max_score' => $scores->count() > 0 ? round($scores->max(), 1) : 0,
+            'min_score' => $scores->count() > 0 ? round($scores->min(), 1) : 0,
+            'pass_rate' => $sessions->count() > 0 ? round(($passedCount / $sessions->count()) * 100, 1) : 0,
+            'passed_count' => $passedCount,
+            'failed_count' => $failedCount,
+            'dist_labels' => array_keys($distributionBuckets),
+            'dist_values' => array_values($distributionBuckets),
+        ];
+
+        return view('admin.reports', compact('packages', 'sessions', 'packageFilter', 'reportStats'));
     }
 
     public function exportReportsExcel(Request $request)

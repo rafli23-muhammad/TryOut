@@ -38,6 +38,52 @@
         </div>
     </div>
 
+    <!-- Grafik & Statistik Nilai Peserta -->
+    @php
+        $rStats = $reportStats ?? ['count' => 0, 'avg_score' => 0, 'max_score' => 0, 'min_score' => 0, 'pass_rate' => 0, 'passed_count' => 0, 'failed_count' => 0, 'dist_labels' => [], 'dist_values' => []];
+    @endphp
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+            <span class="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider block">Rata-rata Skor</span>
+            <div class="text-2xl font-black text-[#1F366A] mt-1">{{ $rStats['avg_score'] }}</div>
+        </div>
+        <div class="bg-white rounded-2xl p-4 border border-emerald-300 bg-emerald-50/40 shadow-sm">
+            <span class="text-[10px] font-extrabold text-emerald-800 uppercase tracking-wider block">Skor Tertinggi</span>
+            <div class="text-2xl font-black text-emerald-700 mt-1">{{ $rStats['max_score'] }}</div>
+        </div>
+        <div class="bg-white rounded-2xl p-4 border border-rose-200 bg-rose-50/40 shadow-sm">
+            <span class="text-[10px] font-extrabold text-rose-800 uppercase tracking-wider block">Skor Terendah</span>
+            <div class="text-2xl font-black text-rose-700 mt-1">{{ $rStats['min_score'] }}</div>
+        </div>
+        <div class="bg-white rounded-2xl p-4 border border-amber-300 bg-amber-50/40 shadow-sm">
+            <span class="text-[10px] font-extrabold text-amber-800 uppercase tracking-wider block">Tingkat Kelulusan</span>
+            <div class="text-2xl font-black text-amber-700 mt-1">{{ $rStats['pass_rate'] }}%</div>
+        </div>
+    </div>
+
+    @if($rStats['count'] > 0)
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-2 bg-white rounded-3xl p-6 shadow-sm border border-slate-200">
+                <div class="flex items-center justify-between mb-3">
+                    <h4 class="text-sm font-black text-[#1F366A]">Grafik Distribusi Rentang Skor IRT Siswa</h4>
+                    <span class="text-[10px] font-bold px-2.5 py-1 rounded-full bg-blue-50 text-[#1F366A]">{{ $rStats['count'] }} Peserta</span>
+                </div>
+                <div class="relative h-60">
+                    <canvas id="adminReportDistributionChart"></canvas>
+                </div>
+            </div>
+            <div class="bg-white rounded-3xl p-6 shadow-sm border border-slate-200">
+                <div class="flex items-center justify-between mb-3">
+                    <h4 class="text-sm font-black text-[#1F366A]">Rasio Kelulusan</h4>
+                    <span class="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800">Passing Grade</span>
+                </div>
+                <div class="relative h-60">
+                    <canvas id="adminReportPassDoughnutChart"></canvas>
+                </div>
+            </div>
+        </div>
+    @endif
+
     <!-- Scores Table -->
     <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
         <div class="overflow-x-auto">
@@ -108,4 +154,63 @@
         </div>
     </div>
 </div>
+
+@if(($reportStats['count'] ?? 0) > 0)
+@push('scripts')
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        const distCtx = document.getElementById('adminReportDistributionChart');
+        if (distCtx) {
+            new Chart(distCtx, {
+                type: 'bar',
+                data: {
+                    labels: @json($reportStats['dist_labels']),
+                    datasets: [{
+                        label: 'Jumlah Sesi Ujian',
+                        data: @json($reportStats['dist_values']),
+                        backgroundColor: ['#F43F5E', '#F59E0B', '#3B82F6', '#10B981', '#1F366A'],
+                        borderRadius: 8,
+                        maxBarThickness: 48
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        y: { beginAtZero: true, ticks: { precision: 0 } },
+                        x: { grid: { display: false } }
+                    }
+                }
+            });
+        }
+
+        const passCtx = document.getElementById('adminReportPassDoughnutChart');
+        if (passCtx) {
+            new Chart(passCtx, {
+                type: 'doughnut',
+                data: {
+                    labels: ['Lulus Passing Grade', 'Belum Lulus'],
+                    datasets: [{
+                        data: [{{ (int) $reportStats['passed_count'] }}, {{ (int) $reportStats['failed_count'] }}],
+                        backgroundColor: ['#10B981', '#F43F5E'],
+                        borderWidth: 2,
+                        borderColor: '#FFFFFF'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    cutout: '62%',
+                    plugins: {
+                        legend: { position: 'bottom', labels: { font: { size: 11, weight: 'bold' } } }
+                    }
+                }
+            });
+        }
+    });
+</script>
+@endpush
+@endif
 @endsection

@@ -44,16 +44,22 @@
         </div>
     @endif
 
-    <!-- Category Filter Tabs (Fokus SNBT & TKA) -->
+    <!-- Category Filter Tabs (SNBT, TKA SD, TKA SMP, TKA SMA) -->
     <div class="flex flex-wrap items-center gap-2 mb-6 sm:mb-8">
         <button onclick="filterCatalog('all')" id="tab-all" class="cat-filter-btn px-4 py-2 rounded-xl text-xs font-black bg-[#1F366A] text-white shadow-sm transition">
             Semua Program ({{ count($packages) }})
         </button>
         <button onclick="filterCatalog('SNBT')" id="tab-snbt" class="cat-filter-btn px-4 py-2 rounded-xl text-xs font-bold bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 transition">
-            <i class="fa-solid fa-graduation-cap text-[#FFBE2A] mr-1.5"></i> UTBK - SNBT (TPS & Literasi)
+            <i class="fa-solid fa-graduation-cap text-[#FFBE2A] mr-1.5"></i> UTBK - SNBT
         </button>
-        <button onclick="filterCatalog('TKA')" id="tab-tka" class="cat-filter-btn px-4 py-2 rounded-xl text-xs font-bold bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 transition">
-            <i class="fa-solid fa-book-bookmark text-emerald-600 mr-1.5"></i> TKA (Kemampuan Akademik)
+        <button onclick="filterCatalog('TKA SD')" id="tab-tka-sd" class="cat-filter-btn px-4 py-2 rounded-xl text-xs font-bold bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 transition">
+            <i class="fa-solid fa-child-reaching text-rose-500 mr-1.5"></i> TKA SD
+        </button>
+        <button onclick="filterCatalog('TKA SMP')" id="tab-tka-smp" class="cat-filter-btn px-4 py-2 rounded-xl text-xs font-bold bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 transition">
+            <i class="fa-solid fa-book-open-reader text-blue-600 mr-1.5"></i> TKA SMP
+        </button>
+        <button onclick="filterCatalog('TKA SMA')" id="tab-tka-sma" class="cat-filter-btn px-4 py-2 rounded-xl text-xs font-bold bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 transition">
+            <i class="fa-solid fa-atom text-emerald-600 mr-1.5"></i> TKA SMA
         </button>
     </div>
 
@@ -65,16 +71,33 @@
                 $isApproved = $order && $order['status'] === 'approved';
                 $isPending = $order && $order['status'] === 'pending';
                 $qCount = $questionsCount->get($pkg['id'], 0);
-                $isSnbt = (stripos($pkg['category'], 'SNBT') !== false || stripos($pkg['title'], 'SNBT') !== false || stripos($pkg['title'], 'UTBK') !== false);
-                $cardCategory = $isSnbt ? 'SNBT' : 'TKA';
+                $cardCategory = \App\Services\TryoutDataStore::normalizeCategory($pkg['category'] ?? '', $pkg['title'] ?? '');
+                $badgeTheme = match($cardCategory) {
+                    'TKA SD' => 'bg-rose-600 text-white',
+                    'TKA SMP' => 'bg-blue-700 text-white',
+                    'TKA SMA' => 'bg-emerald-700 text-white',
+                    default => 'bg-[#1F366A] text-[#FFBE2A]',
+                };
+                $attMeta = ($attemptsByPackage ?? [])[$pkg['id']] ?? ['used' => 0, 'max' => (int)($pkg['max_attempts'] ?? 2), 'remaining' => (int)($pkg['max_attempts'] ?? 2), 'in_progress' => null, 'latest_submitted' => null];
+                $attUsed = $attMeta['used'];
+                $attMax = $attMeta['max'];
+                $attLimitReached = ($attUsed >= $attMax) && empty($attMeta['in_progress']);
+                $latestSubmitted = $attMeta['latest_submitted'];
             @endphp
             <div data-category="{{ $cardCategory }}" class="pkg-card bg-white rounded-3xl shadow-md border-2 border-slate-200/80 hover:border-[#FFBE2A] transition duration-300 flex flex-col justify-between overflow-hidden group hover:shadow-2xl">
                 <div>
                     <!-- Header Card -->
                     <div class="bg-[#FFF7E9] p-6 border-b border-amber-200/60 relative">
-                        <span class="inline-block bg-[#1F366A] text-[#FFBE2A] text-[11px] font-extrabold px-3 py-1 rounded-full uppercase tracking-wider mb-2">
-                            {{ $cardCategory === 'SNBT' ? 'UTBK - SNBT' : 'TKA AKADEMIK' }}
-                        </span>
+                        <div class="flex items-center justify-between gap-2 mb-2">
+                            <span class="inline-block {{ $badgeTheme }} text-[11px] font-extrabold px-3 py-1 rounded-full uppercase tracking-wider">
+                                {{ $cardCategory === 'SNBT' ? 'UTBK - SNBT' : $cardCategory }}
+                            </span>
+                            @if($isBimbelUser || $isApproved)
+                                <span class="text-[10px] font-black px-2.5 py-0.5 rounded-full {{ $attLimitReached ? 'bg-slate-200 text-slate-700' : 'bg-white border border-amber-300 text-[#1F366A]' }}">
+                                    Kesempatan: {{ $attUsed }}/{{ $attMax }}
+                                </span>
+                            @endif
+                        </div>
                         <h3 class="text-xl font-black font-serif text-[#1F366A] group-hover:text-[#2A4B8D] transition line-clamp-2">
                             {{ $pkg['title'] }}
                         </h3>
@@ -143,11 +166,27 @@
                 </div>
 
                 <!-- Footer Action -->
-                <div class="p-6 pt-0">
+                <div class="p-6 pt-0 space-y-2">
                     @if($isBimbelUser || $isApproved)
-                        <a href="{{ url('/exam/' . $pkg['id']) }}" class="btn-cemerlang-yellow w-full py-3.5 rounded-xl font-bold text-sm text-center block shadow">
-                            <i class="fa-solid fa-play mr-2"></i> Mulai Ujian Sekarang
-                        </a>
+                        @if(!empty($attMeta['in_progress']))
+                            <a href="{{ url('/exam/' . $pkg['id']) }}" class="btn-cemerlang-yellow w-full py-3.5 rounded-xl font-bold text-sm text-center block shadow">
+                                <i class="fa-solid fa-play mr-2"></i> Lanjutkan Ujian
+                            </a>
+                        @elseif($attLimitReached)
+                            <div class="w-full py-2.5 px-3 rounded-xl bg-slate-100 border border-slate-200 text-slate-500 font-bold text-xs text-center">
+                                <i class="fa-solid fa-lock mr-1.5"></i> Batas Pengerjaan ({{ $attUsed }}/{{ $attMax }}x) Tercapai
+                            </div>
+                        @else
+                            <a href="{{ url('/exam/' . $pkg['id']) }}" class="btn-cemerlang-yellow w-full py-3.5 rounded-xl font-bold text-sm text-center block shadow">
+                                <i class="fa-solid fa-play mr-2"></i> {{ $attUsed > 0 ? 'Kerjakan Ulang (' . ($attUsed + 1) . '/' . $attMax . ')' : 'Mulai Ujian Sekarang' }}
+                            </a>
+                        @endif
+
+                        @if($latestSubmitted)
+                            <a href="{{ url('/exam/' . $latestSubmitted['id'] . '/result') }}" class="w-full py-2.5 rounded-xl border-2 border-[#1F366A] text-[#1F366A] hover:bg-[#1F366A] hover:text-white font-bold text-xs text-center block transition">
+                                <i class="fa-solid fa-key mr-1.5 text-[#FFBE2A]"></i> Lihat Kunci Jawaban &amp; Pembahasan
+                            </a>
+                        @endif
                     @elseif($isPending)
                         <div class="bg-amber-100 border border-amber-300 text-amber-900 p-3 rounded-xl text-center text-xs font-bold">
                             <i class="fa-solid fa-clock-rotate-left mr-1"></i> Menunggu Verifikasi Admin
@@ -417,19 +456,21 @@
         const buttons = document.querySelectorAll('.cat-filter-btn');
 
         buttons.forEach(btn => {
-            btn.classList.remove('bg-[#1F366A]', 'text-white');
-            btn.classList.add('bg-white', 'text-slate-700');
+            btn.classList.remove('bg-[#1F366A]', 'text-white', 'font-black');
+            btn.classList.add('bg-white', 'text-slate-700', 'font-bold');
         });
 
-        if (cat === 'all') {
-            document.getElementById('tab-all')?.classList.add('bg-[#1F366A]', 'text-white');
-            document.getElementById('tab-all')?.classList.remove('bg-white', 'text-slate-700');
-        } else if (cat === 'SNBT') {
-            document.getElementById('tab-snbt')?.classList.add('bg-[#1F366A]', 'text-white');
-            document.getElementById('tab-snbt')?.classList.remove('bg-white', 'text-slate-700');
-        } else if (cat === 'TKA') {
-            document.getElementById('tab-tka')?.classList.add('bg-[#1F366A]', 'text-white');
-            document.getElementById('tab-tka')?.classList.remove('bg-white', 'text-slate-700');
+        const tabMap = {
+            'all': 'tab-all',
+            'SNBT': 'tab-snbt',
+            'TKA SD': 'tab-tka-sd',
+            'TKA SMP': 'tab-tka-smp',
+            'TKA SMA': 'tab-tka-sma',
+        };
+        const targetTab = document.getElementById(tabMap[cat] || 'tab-all');
+        if (targetTab) {
+            targetTab.classList.add('bg-[#1F366A]', 'text-white', 'font-black');
+            targetTab.classList.remove('bg-white', 'text-slate-700', 'font-bold');
         }
 
         cards.forEach(card => {
@@ -441,6 +482,15 @@
             }
         });
     }
+
+    // Apply ?cat= query param if linked from footer
+    document.addEventListener('DOMContentLoaded', function() {
+        const params = new URLSearchParams(window.location.search);
+        const cat = params.get('cat');
+        if (cat) {
+            filterCatalog(cat);
+        }
+    });
 </script>
 @endpush
 @endsection

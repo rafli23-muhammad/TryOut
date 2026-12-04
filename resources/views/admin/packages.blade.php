@@ -28,7 +28,7 @@
                         <th class="py-3.5 px-4 text-center">Passing Grade</th>
                         <th class="py-3.5 px-4 text-center">Harga</th>
                         <th class="py-3.5 px-4 text-center">Jumlah Soal</th>
-                        <th class="py-3.5 px-4 text-center">Toleransi</th>
+                        <th class="py-3.5 px-4 text-center">Batas / Toleransi</th>
                         <th class="py-3.5 px-5 text-right">Aksi</th>
                     </tr>
                 </thead>
@@ -63,8 +63,11 @@
                                 <span class="text-sm font-black">{{ $qCount }}</span>
                                 <span class="text-[10px] text-slate-400 block">Soal</span>
                             </td>
-                            <td class="py-4 px-4 text-center text-rose-700 font-bold">
-                                {{ $pkg['max_violations'] ?? 3 }}x
+                            <td class="py-4 px-4 text-center">
+                                <span class="font-bold text-[#1F366A] bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-full text-[11px] block w-fit mx-auto mb-1">
+                                    Maks {{ $pkg['max_attempts'] ?? 2 }}x
+                                </span>
+                                <span class="text-rose-700 font-bold text-[11px]">Toleransi {{ $pkg['max_violations'] ?? 3 }}x</span>
                             </td>
                             <td class="py-4 px-5 text-right space-x-1.5 whitespace-nowrap">
                                 <a href="{{ url('/admin/packages/' . $pkg['id'] . '/questions') }}" class="btn-cemerlang-navy px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center shadow-sm">
@@ -117,7 +120,9 @@
                     <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1">Kategori Ujian</label>
                     <select name="category" id="form-pkg-category" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FFBE2A]">
                         <option value="SNBT">SNBT (Seleksi Nasional Berdasarkan Tes)</option>
-                        <option value="TKA">TKA (Tes Kemampuan Akademik)</option>
+                        <option value="TKA SD">TKA SD (Tes Kemampuan Akademik SD)</option>
+                        <option value="TKA SMP">TKA SMP (Tes Kemampuan Akademik SMP)</option>
+                        <option value="TKA SMA">TKA SMA (Tes Kemampuan Akademik SMA)</option>
                     </select>
                 </div>
                 <div>
@@ -126,18 +131,22 @@
                 </div>
             </div>
 
-            <div class="grid grid-cols-3 gap-4">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                     <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1">Timer (Menit)</label>
-                    <input type="number" name="duration_minutes" id="form-pkg-duration" required min="5" max="360" value="60" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FFBE2A]">
+                    <input type="number" name="duration_minutes" id="form-pkg-duration" required min="5" max="360" value="60" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FFBE2A]">
                 </div>
                 <div>
-                    <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1">Passing Grade IRT</label>
-                    <input type="number" name="passing_grade" id="form-pkg-passing" required min="1" max="1000" value="650" placeholder="Skala IRT 200 - 1000" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FFBE2A]">
+                    <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1">Passing Grade</label>
+                    <input type="number" name="passing_grade" id="form-pkg-passing" required min="1" max="1000" value="650" placeholder="IRT 200-1000" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FFBE2A]">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1">Maks. Pengerjaan</label>
+                    <input type="number" name="max_attempts" id="form-pkg-attempts" required min="1" max="10" value="2" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FFBE2A]">
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1">Max Pelanggaran</label>
-                    <input type="number" name="max_violations" id="form-pkg-violations" required min="1" max="10" value="3" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FFBE2A]">
+                    <input type="number" name="max_violations" id="form-pkg-violations" required min="1" max="10" value="3" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#FFBE2A]">
                 </div>
             </div>
 
@@ -166,7 +175,7 @@
 @push('scripts')
 <script>
     function openCreatePackageModal() {
-        document.getElementById('modal-pkg-heading').innerText = 'Buat Paket Try Out Baru (Fokus SNBT & TKA)';
+        document.getElementById('modal-pkg-heading').innerText = 'Buat Paket Try Out Baru (SNBT & TKA SD/SMP/SMA)';
         const form = document.getElementById('pkg-form');
         form.action = '/admin/packages';
 
@@ -175,6 +184,7 @@
         document.getElementById('form-pkg-price').value = 0;
         document.getElementById('form-pkg-duration').value = 60;
         document.getElementById('form-pkg-passing').value = 650;
+        document.getElementById('form-pkg-attempts').value = 2;
         document.getElementById('form-pkg-violations').value = 3;
         document.getElementById('form-pkg-desc').value = '';
         document.getElementById('form-pkg-active').checked = true;
@@ -188,16 +198,21 @@
         form.action = '/admin/packages/' + pkg.id + '/update';
 
         document.getElementById('form-pkg-title').value = pkg.title;
-        let cat = pkg.category;
-        if (cat === 'UTBK SNBT' || cat === 'SNBT') {
+        let cat = (pkg.category || '').toUpperCase();
+        if (cat.includes('TKA SD') || cat === 'SD') {
+            cat = 'TKA SD';
+        } else if (cat.includes('TKA SMP') || cat === 'SMP') {
+            cat = 'TKA SMP';
+        } else if (cat.includes('TKA') || cat === 'CPNS' || cat === 'KEDINASAN') {
+            cat = 'TKA SMA';
+        } else {
             cat = 'SNBT';
-        } else if (cat === 'TKA' || cat === 'CPNS' || cat === 'Kedinasan') {
-            cat = 'TKA';
         }
         document.getElementById('form-pkg-category').value = cat;
         document.getElementById('form-pkg-price').value = pkg.price;
         document.getElementById('form-pkg-duration').value = pkg.duration_minutes;
         document.getElementById('form-pkg-passing').value = pkg.passing_grade;
+        document.getElementById('form-pkg-attempts').value = pkg.max_attempts || 2;
         document.getElementById('form-pkg-violations').value = pkg.max_violations || 3;
         document.getElementById('form-pkg-desc').value = pkg.description;
         document.getElementById('form-pkg-active').checked = !!pkg.is_active;

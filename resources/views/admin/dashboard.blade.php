@@ -89,6 +89,32 @@
         </div>
     </div>
 
+    <!-- Grafik Analitik Nilai Per Program & Kelulusan -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div class="lg:col-span-2 bg-white rounded-3xl p-6 shadow-sm border border-slate-200">
+            <div class="flex items-center justify-between mb-3">
+                <h3 class="font-black text-sm text-[#1F366A] uppercase tracking-wider flex items-center">
+                    <i class="fa-solid fa-chart-column mr-2 text-[#FFBE2A]"></i> Grafik Rata-rata Nilai per Program
+                </h3>
+                <span class="text-[10px] font-bold px-2.5 py-1 rounded-full bg-blue-50 text-[#1F366A]">SNBT &amp; TKA (SD/SMP/SMA)</span>
+            </div>
+            <div class="relative h-56">
+                <canvas id="adminDashboardCategoryChart"></canvas>
+            </div>
+        </div>
+        <div class="bg-white rounded-3xl p-6 shadow-sm border border-slate-200">
+            <div class="flex items-center justify-between mb-3">
+                <h3 class="font-black text-sm text-[#1F366A] uppercase tracking-wider flex items-center">
+                    <i class="fa-solid fa-chart-pie mr-2 text-emerald-600"></i> Statistik Kelulusan
+                </h3>
+                <a href="{{ url('/admin/reports') }}" class="text-[11px] font-bold text-[#1F366A] hover:underline">Detail &rarr;</a>
+            </div>
+            <div class="relative h-56">
+                <canvas id="adminDashboardPassChart"></canvas>
+            </div>
+        </div>
+    </div>
+
     <!-- Tables: Recent Transactions & Recent Sessions -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
 
@@ -206,4 +232,67 @@
         </div>
     </div>
 </div>
+
+@push('scripts')
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+@php
+    $catLabelsJson = $chartCategoryLabels ?? ['SNBT', 'TKA SD', 'TKA SMP', 'TKA SMA'];
+    $catAvgJson = $chartCategoryAvg ?? [0, 0, 0, 0];
+@endphp
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        const catCtx = document.getElementById('adminDashboardCategoryChart');
+        if (catCtx) {
+            new Chart(catCtx, {
+                type: 'bar',
+                data: {
+                    labels: {!! json_encode($catLabelsJson) !!},
+                    datasets: [{
+                        label: 'Rata-rata Skor IRT',
+                        data: {!! json_encode($catAvgJson) !!},
+                        backgroundColor: ['#1F366A', '#E11D48', '#1D4ED8', '#059669'],
+                        borderRadius: 8,
+                        maxBarThickness: 48
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        y: { beginAtZero: true, suggestedMax: 1000 },
+                        x: { grid: { display: false }, ticks: { font: { weight: 'bold' } } }
+                    }
+                }
+            });
+        }
+
+        const passCtx = document.getElementById('adminDashboardPassChart');
+        if (passCtx) {
+            const passed = {{ (int) ($passedCount ?? 0) }};
+            const failed = {{ (int) ($failedCount ?? 0) }};
+            new Chart(passCtx, {
+                type: 'doughnut',
+                data: {
+                    labels: passed + failed > 0 ? ['Lulus', 'Belum Lulus'] : ['Belum Ada Data'],
+                    datasets: [{
+                        data: passed + failed > 0 ? [passed, failed] : [1],
+                        backgroundColor: passed + failed > 0 ? ['#10B981', '#F43F5E'] : ['#E2E8F0'],
+                        borderWidth: 2,
+                        borderColor: '#FFFFFF'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    cutout: '64%',
+                    plugins: {
+                        legend: { position: 'bottom', labels: { font: { size: 11, weight: 'bold' } } }
+                    }
+                }
+            });
+        }
+    });
+</script>
+@endpush
 @endsection

@@ -26,6 +26,32 @@ class StudentController extends Controller
         return null;
     }
 
+    /**
+     * Build per-package attempt metadata for enforcing max attempts and linking answer keys.
+     */
+    protected function buildAttemptsByPackage($packages, $attempts): array
+    {
+        $map = [];
+        foreach ($packages as $pkg) {
+            $pkgId = $pkg['id'];
+            $pkgAttempts = $attempts->where('package_id', $pkgId)->values();
+            $completed = $pkgAttempts->filter(fn($s) => in_array($s['status'] ?? '', ['submitted', 'blocked']))->values();
+            $submitted = $pkgAttempts->where('status', 'submitted')->sortByDesc('finished_at')->values();
+            $inProgress = $pkgAttempts->first(fn($s) => ($s['status'] ?? '') === 'in_progress');
+            $maxAttempts = (int) ($pkg['max_attempts'] ?? 2);
+
+            $map[$pkgId] = [
+                'used' => $completed->count(),
+                'max' => $maxAttempts,
+                'remaining' => max(0, $maxAttempts - $completed->count()),
+                'in_progress' => $inProgress,
+                'latest_submitted' => $submitted->first(),
+                'best_score' => $submitted->max('score'),
+            ];
+        }
+        return $map;
+    }
+
     public function dashboard()
     {
         if ($redirect = $this->checkStudentAuth()) return $redirect;
@@ -37,14 +63,70 @@ class StudentController extends Controller
         $orders = collect($data['orders'] ?? [])->where('student_id', $studentId)->sortByDesc('created_at')->values();
         $attempts = collect($data['exam_sessions'] ?? [])->where('student_id', $studentId)->sortByDesc('started_at')->values();
 
-        // Enrolled packages
-        $approvedPackageIds = $orders->where('status', 'approved')->pluck('package_id')->unique()->all();
-        $enrolledPackages = $packages->filter(fn($p) => in_array($p['id'], $approvedPackageIds))->values();
+        // Enrolled packages (Bimbel students get automatic access to all active packages)
+        if (\App\Services\BimbelTokenService::isBimbelStudent($studentId)) {
+            $enrolledPackages = $packages->filter(fn($p) => !empty($p['is_active']))->values();
+        } else {
+            $approvedPackageIds = $orders->where('status', 'approved')->pluck('package_id')->unique()->all();
+            $enrolledPackages = $packages->filter(fn($p) => in_array($p['id'], $approvedPackageIds))->values();
+        }
 
         // Count questions per package
         $questionsCount = collect($data['questions'] ?? [])->groupBy('package_id')->map->count();
+        $attemptsByPackage = $this->buildAttemptsByPackage($packages->values(), $attempts);
 
-        return view('student.dashboard', compact('enrolledPackages', 'orders', 'attempts', 'questionsCount', 'packages'));
+        // Build score analytics for Grafik Nilai
+        $submittedChrono = $attempts->where('status', 'submitted')->sortBy('started_at')->values();
+        $chartLabels = [];
+        $chartScores = [];
+        $chartPassing = [];
+        $chartMeta = [];
+        $categoryBest = [
+            'SNBT' => 0,
+            'TKA SD' => 0,
+            'TKA SMP' => 0,
+            'TKA SMA' => 0,
+        ];
+
+        foreach ($submittedChrono as $idx => $att) {
+            $pkg = $packages->get($att['package_id'] ?? '');
+            $title = $att['package_title'] ?? ($pkg['title'] ?? 'Try Out');
+            $shortTitle = mb_strlen($title) > 20 ? mb_substr($title, 0, 20) . '...' : $title;
+            $attemptNo = $att['attempt_number'] ?? ($idx + 1);
+            $scoreVal = (float) ($att['score'] ?? 0);
+            $pgVal = (float) ($att['passing_grade'] ?? ($pkg['passing_grade'] ?? 650));
+
+            $chartLabels[] = $shortTitle . ' (#' . $attemptNo . ')';
+            $chartScores[] = $scoreVal;
+            $chartPassing[] = $pgVal;
+            $chartMeta[] = [
+                'title' => $title,
+                'attempt' => $attemptNo,
+                'date' => substr($att['finished_at'] ?? $att['started_at'], 0, 16),
+                'accuracy' => $att['raw_accuracy'] ?? 0,
+                'passed' => !empty($att['is_passed']),
+            ];
+
+            $cat = TryoutDataStore::normalizeCategory($pkg['category'] ?? '', $title);
+            if ($scoreVal > ($categoryBest[$cat] ?? 0)) {
+                $categoryBest[$cat] = $scoreVal;
+            }
+        }
+
+        $scoreChartData = [
+            'count' => $submittedChrono->count(),
+            'avg_score' => $submittedChrono->count() > 0 ? round($submittedChrono->avg('score'), 1) : 0,
+            'max_score' => $submittedChrono->count() > 0 ? round($submittedChrono->max('score'), 1) : 0,
+            'passed_count' => $submittedChrono->filter(fn($s) => !empty($s['is_passed']))->count(),
+            'labels' => $chartLabels,
+            'scores' => $chartScores,
+            'passing_grades' => $chartPassing,
+            'meta' => $chartMeta,
+            'category_labels' => array_keys($categoryBest),
+            'category_scores' => array_values($categoryBest),
+        ];
+
+        return view('student.dashboard', compact('enrolledPackages', 'orders', 'attempts', 'questionsCount', 'packages', 'attemptsByPackage', 'scoreChartData'));
     }
 
     public function catalog()
@@ -56,6 +138,8 @@ class StudentController extends Controller
 
         $packages = collect($data['packages'] ?? [])->where('is_active', true)->values();
         $questionsCount = collect($data['questions'] ?? [])->groupBy('package_id')->map->count();
+        $attempts = collect($data['exam_sessions'] ?? [])->where('student_id', $studentId)->sortByDesc('started_at')->values();
+        $attemptsByPackage = $this->buildAttemptsByPackage($packages, $attempts);
 
         $studentOrders = collect($data['orders'] ?? [])
             ->where('student_id', $studentId)
@@ -63,7 +147,7 @@ class StudentController extends Controller
 
         $paymentSettings = $data['payment_settings'] ?? TryoutDataStore::defaultPaymentSettings();
 
-        return view('student.catalog', compact('packages', 'questionsCount', 'studentOrders', 'paymentSettings'));
+        return view('student.catalog', compact('packages', 'questionsCount', 'studentOrders', 'paymentSettings', 'attemptsByPackage'));
     }
 
     public function checkout(Request $request, $packageId)

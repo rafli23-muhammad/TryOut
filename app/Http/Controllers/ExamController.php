@@ -55,10 +55,25 @@ class ExamController extends Controller
                 && ($s['status'] ?? '') === 'in_progress';
         });
 
+        // Count completed attempts (max 2 attempts per package by default)
+        $maxAttempts = (int) ($package['max_attempts'] ?? 2);
+        $completedAttempts = collect($data['exam_sessions'] ?? [])->filter(function ($s) use ($studentId, $packageId) {
+            return ($s['student_id'] ?? '') === $studentId
+                && ($s['package_id'] ?? '') === $packageId
+                && in_array($s['status'] ?? '', ['submitted', 'blocked']);
+        })->sortByDesc('finished_at')->values();
+
         if ($existingSession) {
             $sessionId = $existingSession['id'];
             $session = $existingSession;
         } else {
+            if ($completedAttempts->count() >= $maxAttempts) {
+                return redirect('/student/dashboard')->with(
+                    'warning',
+                    'Batas maksimal pengerjaan paket "' . ($package['title'] ?? 'Try Out') . '" (' . $maxAttempts . 'x) telah tercapai. Anda tetap dapat melihat hasil evaluasi & kunci jawaban pada Riwayat Ujian.'
+                );
+            }
+
             $durationSeconds = (int) ($package['duration_minutes'] ?? 60) * 60;
             $sessionId = 'SES-' . strtoupper(substr(md5(uniqid()), 0, 8));
             $now = date('Y-m-d H:i:s');
@@ -71,6 +86,7 @@ class ExamController extends Controller
                 'student_email' => session('student_email'),
                 'package_id' => $packageId,
                 'package_title' => $package['title'],
+                'attempt_number' => $completedAttempts->count() + 1,
                 'duration_seconds' => $durationSeconds,
                 'started_at' => $now,
                 'end_time' => $endTime,
@@ -286,6 +302,9 @@ class ExamController extends Controller
         }
 
         $session = $data['exam_sessions'][$sessionIndex];
+        if (($session['status'] ?? '') === 'submitted') {
+            return redirect('/exam/' . $sessionId . '/result');
+        }
         $packageId = $session['package_id'];
         $package = collect($data['packages'] ?? [])->firstWhere('id', $packageId);
         $passingGrade = (float) ($package['passing_grade'] ?? 70);
@@ -361,6 +380,16 @@ class ExamController extends Controller
 
         $evaluations = $session['evaluations'] ?? [];
 
-        return view('exam.result', compact('session', 'package', 'questions', 'evaluations'));
+        // All completed attempts by this student for this package (for attempt switcher & comparison chart)
+        $packageAttempts = collect($data['exam_sessions'] ?? [])
+            ->filter(function ($s) use ($session) {
+                return ($s['student_id'] ?? '') === ($session['student_id'] ?? '')
+                    && ($s['package_id'] ?? '') === ($session['package_id'] ?? '')
+                    && ($s['status'] ?? '') === 'submitted';
+            })
+            ->sortBy('started_at')
+            ->values();
+
+        return view('exam.result', compact('session', 'package', 'questions', 'evaluations', 'packageAttempts'));
     }
 }
