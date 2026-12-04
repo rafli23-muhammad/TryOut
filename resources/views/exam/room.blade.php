@@ -382,12 +382,14 @@
     document.addEventListener('MSFullscreenChange', handleFullscreenChange);
 
     const questions = @json($safeQuestions);
-    const savedAnswers = @json($savedAnswers);
+    const rawSavedAnswers = {!! json_encode((object) ($savedAnswers ?? [])) !!};
     const savedDoubts = @json($savedDoubts);
     let remainingSeconds = {{ $remainingSeconds }};
 
     let currentIndex = 0;
-    let answers = savedAnswers || {};
+    let answers = (rawSavedAnswers && typeof rawSavedAnswers === 'object' && !Array.isArray(rawSavedAnswers))
+        ? rawSavedAnswers
+        : {};
     let doubts = new Set(savedDoubts || []);
 
     // 1. COUNTDOWN TIMER
@@ -778,6 +780,7 @@
 
     document.getElementById('form-submit-exam').addEventListener('submit', () => {
         window.examSubmitted = true;
+        document.getElementById('input-final-answers').value = JSON.stringify(answers || {});
     });
 
     // Initial render

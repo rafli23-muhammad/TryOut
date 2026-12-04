@@ -982,6 +982,41 @@ class CemerlangTryoutTest extends TestCase
         $adminRep->assertSee('adminReportDistributionChart');
         $adminRep->assertSee('adminReportPassDoughnutChart');
     }
+
+    public function test_exam_answers_saved_even_when_form_submits_empty_array_and_initializes_js_object()
+    {
+        $studentSession = [
+            'student_id' => 'usr_student_01',
+            'student_name' => 'Budi Pratama Santoso',
+            'student_email' => 'siswa@cemerlang.com',
+        ];
+
+        $start = $this->withSession($studentSession)->get('/exam/pkg_utbk_2026');
+        $start->assertStatus(200);
+        // Must initialize saved answers as JSON object {}, never JS array []
+        $start->assertSee('const rawSavedAnswers = {};', false);
+
+        $data = TryoutDataStore::read();
+        $session = end($data['exam_sessions']);
+
+        // Save answer via real-time API
+        $this->withSession($studentSession)->postJson('/api/exam/' . $session['id'] . '/save-answer', [
+            'question_id' => 'q_utbk_01',
+            'answer' => 'C',
+            'is_doubt' => false,
+        ])->assertJson(['success' => true]);
+
+        // Submit with empty '[]' string (simulating blocked screen or race)
+        $submit = $this->withSession($studentSession)->post('/exam/' . $session['id'] . '/submit', [
+            'answers' => '[]',
+        ]);
+        $submit->assertRedirect('/exam/' . $session['id'] . '/result');
+
+        $result = $this->withSession($studentSession)->get('/exam/' . $session['id'] . '/result');
+        $result->assertStatus(200);
+        $result->assertSee('Benar (+');
+        $result->assertSee('Poin IRT)');
+    }
 }
 
 

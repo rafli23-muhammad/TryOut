@@ -309,11 +309,16 @@ class ExamController extends Controller
         $package = collect($data['packages'] ?? [])->firstWhere('id', $packageId);
         $passingGrade = (float) ($package['passing_grade'] ?? 70);
 
-        // Merge any final answers passed in form
-        $answers = $request->input('answers', $session['answers'] ?? []);
-        if (is_string($answers)) {
-            $answers = json_decode($answers, true) ?: [];
+        // Merge real-time saved answers on server with any final answers passed in form
+        $savedSessionAnswers = is_array($session['answers'] ?? null) ? $session['answers'] : [];
+        $submittedAnswers = $request->input('answers', []);
+        if (is_string($submittedAnswers)) {
+            $submittedAnswers = json_decode($submittedAnswers, true) ?: [];
         }
+        if (!is_array($submittedAnswers)) {
+            $submittedAnswers = [];
+        }
+        $answers = array_merge($savedSessionAnswers, $submittedAnswers);
 
         $questions = collect($data['questions'] ?? [])
             ->where('package_id', $packageId)
