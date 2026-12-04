@@ -99,8 +99,9 @@
 
         /* Obscuring curtain when window loses focus (Snipping tool / screenshot app trigger) */
         .window-obscured, body.anti-ss-blackout .exam-protected-container {
-            filter: blur(32px) grayscale(100%) brightness(0.1) !important;
-            opacity: 0.03 !important;
+            visibility: hidden !important;
+            opacity: 0 !important;
+            filter: blur(40px) grayscale(100%) brightness(0) !important;
             pointer-events: none !important;
             user-select: none !important;
         }
@@ -113,7 +114,7 @@
             pointer-events: none;
             user-select: none;
             overflow: hidden;
-            opacity: 0.055;
+            opacity: 0.075;
             display: flex;
             flex-wrap: wrap;
             align-content: space-around;
@@ -162,7 +163,7 @@
     </div>
 
     <!-- Anti-Screenshot / Blur Veil Shield (Protects against Snipping Tool / Screen Capture) -->
-    <div id="screen-blur-shield" class="fixed inset-0 z-[140] hidden bg-[#0B1733] backdrop-blur-2xl flex flex-col items-center justify-center p-6 text-center text-white transition-opacity duration-75">
+    <div id="screen-blur-shield" class="fixed inset-0 z-[175] hidden bg-[#050C1E] flex flex-col items-center justify-center p-6 text-center text-white select-none">
         <div class="w-20 h-20 rounded-full bg-[#FFBE2A] text-[#1F366A] flex items-center justify-center text-3xl mb-4 shadow-xl">
             <i class="fa-solid fa-eye-slash"></i>
         </div>
@@ -272,20 +273,24 @@
                 } catch (e) {}
             }
 
-            function triggerTemporaryShield(msg = 'Tangkapan layar dinonaktifkan pada lembar ujian') {
+            let examShieldLocked = false;
+
+            function triggerTemporaryShield(msg = 'Tangkapan layar dinonaktifkan pada lembar ujian', lockUntilClick = false) {
                 const shield = document.getElementById('screen-blur-shield');
+                if (lockUntilClick) examShieldLocked = true;
                 document.body.classList.add('anti-ss-blackout');
                 if (shield) {
                     shield.classList.remove('hidden');
                     wipeClipboard();
-                    showSecurityToast(msg);
-                    setTimeout(() => {
-                        // Keep hidden only if window has focus
-                        if (document.hasFocus()) {
-                            shield.classList.add('hidden');
-                            document.body.classList.remove('anti-ss-blackout');
-                        }
-                    }, 1400);
+                    if (msg) showSecurityToast(msg);
+                    if (!lockUntilClick) {
+                        setTimeout(() => {
+                            if (!examShieldLocked && document.hasFocus()) {
+                                shield.classList.add('hidden');
+                                document.body.classList.remove('anti-ss-blackout');
+                            }
+                        }, 1800);
+                    }
                 }
             }
 
@@ -295,32 +300,32 @@
             window.addEventListener('keyup', function(e) {
                 if (isPrtScn(e)) {
                     wipeClipboard();
-                    triggerTemporaryShield();
+                    triggerTemporaryShield('Tangkapan layar (PrintScreen) dinonaktifkan!', true);
                     handleViolation('screenshot_attempt', 'Mencoba melakukan tangkapan layar (PrintScreen)');
                 }
             }, true);
 
             window.addEventListener('keydown', function(e) {
-                // Early intercept on Windows/Command key before Snipping Tool (Win+Shift+S / Cmd+Shift+3/4/5) executes
-                if (e.key === 'Meta' || e.key === 'OS') {
-                    triggerTemporaryShield('Tombol sistem / tangkapan layar dinonaktifkan saat ujian');
+                // Early intercept on Windows/Super/Command key before Snipping Tool / GNOME / KDE shortcuts execute
+                if (e.key === 'Meta' || e.key === 'OS' || e.key === 'Super' || e.metaKey) {
+                    triggerTemporaryShield('Tombol sistem / tangkapan layar dinonaktifkan saat ujian', true);
                     return;
                 }
 
                 // PrintScreen key
                 if (isPrtScn(e)) {
                     wipeClipboard();
-                    triggerTemporaryShield();
+                    triggerTemporaryShield('Tangkapan layar (PrintScreen) dinonaktifkan!', true);
                     handleViolation('screenshot_attempt', 'Mencoba melakukan tangkapan layar (PrintScreen)');
                     e.preventDefault();
                     return false;
                 }
 
-                // Win+Shift+S / Ctrl+Shift+S / macOS Cmd+Shift+3/4/5/6
-                if ((e.metaKey || e.ctrlKey) && e.shiftKey && ['S', 's', '3', '4', '5', '6'].includes(e.key)) {
+                // Win+Shift+S / Ctrl+Shift+S / Ctrl+Shift+P / macOS Cmd+Shift+3/4/5/6
+                if ((e.metaKey || e.ctrlKey) && e.shiftKey && ['S', 's', 'P', 'p', 'A', 'a', '3', '4', '5', '6'].includes(e.key)) {
                     e.preventDefault();
                     wipeClipboard();
-                    triggerTemporaryShield();
+                    triggerTemporaryShield('Mencoba shortcut tangkapan layar dinonaktifkan!', true);
                     handleViolation('screenshot_attempt', 'Mencoba shortcut snipping tool / tangkapan layar');
                     return false;
                 }
@@ -429,17 +434,33 @@
                 triggerTemporaryShield('Pencetakan halaman dinonaktifkan');
             });
 
-            // Show blur curtain whenever window loses focus (e.g. Snipping tool, alt-tab, dual monitor screen recording)
+            // Show blur curtain whenever window loses focus (e.g. Snipping tool, alt-tab, Linux/Windows capture overlay)
             const shieldEl = document.getElementById('screen-blur-shield');
             shieldEl?.addEventListener('click', function() {
                 window.focus();
+                examShieldLocked = false;
                 shieldEl.classList.add('hidden');
                 document.body.classList.remove('anti-ss-blackout');
+            });
+
+            // Instant blackout when cursor leaves browser viewport (prevents taskbar/panel screenshot tools without false violation)
+            document.documentElement.addEventListener('mouseleave', function() {
+                if (window.examSubmitted) return;
+                document.body.classList.add('anti-ss-blackout');
+                shieldEl?.classList.remove('hidden');
+            });
+            document.documentElement.addEventListener('mouseenter', function() {
+                const violHidden = document.getElementById('violation-modal')?.classList.contains('hidden') !== false;
+                if (!examShieldLocked && violHidden && document.hasFocus() && document.visibilityState === 'visible') {
+                    shieldEl?.classList.add('hidden');
+                    document.body.classList.remove('anti-ss-blackout');
+                }
             });
 
             window.addEventListener('blur', function() {
                 if (window.examSubmitted) return;
                 wipeClipboard();
+                examShieldLocked = true;
                 document.body.classList.add('anti-ss-blackout');
                 if (shieldEl) {
                     shieldEl.classList.remove('hidden');
@@ -448,11 +469,23 @@
             });
 
             window.addEventListener('focus', function() {
-                if (shieldEl && !document.getElementById('violation-modal')?.classList.contains('hidden') === false) {
+                const violHidden = document.getElementById('violation-modal')?.classList.contains('hidden') !== false;
+                if (shieldEl && !examShieldLocked && violHidden) {
                     shieldEl.classList.add('hidden');
                     document.body.classList.remove('anti-ss-blackout');
                 }
             });
+
+            // 80ms polling catches Linux (Flameshot/Spectacle/GNOME) & Windows Snipping Tool focus grabs immediately
+            setTimeout(function() {
+                setInterval(function() {
+                    if (window.examSubmitted) return;
+                    if (!document.hasFocus() || document.hidden) {
+                        document.body.classList.add('anti-ss-blackout');
+                        shieldEl?.classList.remove('hidden');
+                    }
+                }, 80);
+            }, 300);
 
             document.addEventListener('visibilitychange', function() {
                 if (window.examSubmitted) return;

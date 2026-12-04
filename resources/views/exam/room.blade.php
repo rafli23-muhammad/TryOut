@@ -341,6 +341,9 @@
             req.call(elem).then(() => {
                 document.getElementById('fullscreen-gate-modal')?.classList.add('hidden');
                 updateFullscreenUI();
+                if (navigator.keyboard && navigator.keyboard.lock) {
+                    navigator.keyboard.lock(['PrintScreen']).catch(() => {});
+                }
             }).catch(() => {
                 // If browser denies (e.g. iframe or permission), hide gate and continue with standard secure mode
                 document.getElementById('fullscreen-gate-modal')?.classList.add('hidden');
