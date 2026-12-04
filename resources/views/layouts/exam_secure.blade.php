@@ -476,18 +476,18 @@
                 }
             });
 
-            // Mobile: block 3-finger / multi-touch swipe screenshot gestures (Xiaomi/OPPO/Realme/Vivo)
+            // Mobile: block 3-finger swipe screenshot gestures (Xiaomi/OPPO/Realme/Vivo)
             document.addEventListener('touchstart', function(e) {
                 if (window.examSubmitted) return;
-                if (e.touches && e.touches.length >= 2) {
-                    triggerTemporaryShield('Gestur multi-jari / screenshot dinonaktifkan saat ujian!', true);
+                if (e.touches && e.touches.length >= 3) {
+                    triggerTemporaryShield('Gestur tangkapan layar 3 jari dinonaktifkan saat ujian!', true);
                 }
             }, { passive: true, capture: true });
 
             document.addEventListener('touchmove', function(e) {
                 if (window.examSubmitted) return;
-                if (e.touches && e.touches.length >= 2) {
-                    triggerTemporaryShield('Gestur multi-jari / screenshot dinonaktifkan saat ujian!', true);
+                if (e.touches && e.touches.length >= 3) {
+                    triggerTemporaryShield('Gestur tangkapan layar 3 jari dinonaktifkan saat ujian!', true);
                 }
             }, { passive: true, capture: true });
 
