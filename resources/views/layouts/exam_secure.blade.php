@@ -476,6 +476,31 @@
                 }
             });
 
+            // Mobile: block 3-finger / multi-touch swipe screenshot gestures (Xiaomi/OPPO/Realme/Vivo)
+            document.addEventListener('touchstart', function(e) {
+                if (window.examSubmitted) return;
+                if (e.touches && e.touches.length >= 2) {
+                    triggerTemporaryShield('Gestur multi-jari / screenshot dinonaktifkan saat ujian!', true);
+                }
+            }, { passive: true, capture: true });
+
+            document.addEventListener('touchmove', function(e) {
+                if (window.examSubmitted) return;
+                if (e.touches && e.touches.length >= 2) {
+                    triggerTemporaryShield('Gestur multi-jari / screenshot dinonaktifkan saat ujian!', true);
+                }
+            }, { passive: true, capture: true });
+
+            document.addEventListener('selectionchange', function() {
+                try { window.getSelection()?.removeAllRanges(); } catch (err) {}
+            });
+
+            window.addEventListener('pagehide', function() {
+                if (window.examSubmitted) return;
+                document.body.classList.add('anti-ss-blackout');
+                shieldEl?.classList.remove('hidden');
+            });
+
             // 80ms polling catches Linux (Flameshot/Spectacle/GNOME) & Windows Snipping Tool focus grabs immediately
             setTimeout(function() {
                 setInterval(function() {

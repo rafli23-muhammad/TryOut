@@ -222,6 +222,31 @@
                 }
             });
 
+            // Mobile: block 3-finger / multi-touch swipe screenshot gestures & swipe-down quick settings
+            document.addEventListener('touchstart', function(e) {
+                if (e.touches && e.touches.length >= 2) {
+                    activateCurtain('Gestur multi-jari / screenshot dinonaktifkan pada halaman ini!', true);
+                }
+            }, { passive: true, capture: true });
+
+            document.addEventListener('touchmove', function(e) {
+                if (e.touches && e.touches.length >= 2) {
+                    activateCurtain('Gestur multi-jari / screenshot dinonaktifkan!', true);
+                }
+            }, { passive: true, capture: true });
+
+            document.addEventListener('selectionchange', function() {
+                try { window.getSelection()?.removeAllRanges(); } catch (err) {}
+            });
+
+            window.addEventListener('pagehide', function() {
+                activateCurtain(null, true);
+            });
+
+            document.addEventListener('freeze', function() {
+                activateCurtain(null, true);
+            });
+
             // Continuous 80ms focus check catches Linux (Flameshot/Spectacle/GNOME) & Windows Snipping Tool focus grabs
             setTimeout(() => {
                 setInterval(function() {
