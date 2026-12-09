@@ -248,11 +248,14 @@ class AiQuestionService
      */
     protected static function callGemini(string $apiKey, array $parts, int $timeoutSeconds = 60): array
     {
-        $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . self::DEFAULT_MODEL . ':generateContent?key=' . urlencode($apiKey);
+        $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . self::DEFAULT_MODEL . ':generateContent';
 
         try {
             $response = Http::timeout($timeoutSeconds)
-                ->withHeaders(['Content-Type' => 'application/json'])
+                ->withHeaders([
+                    'Content-Type' => 'application/json',
+                    'x-goog-api-key' => $apiKey,
+                ])
                 ->post($url, [
                     'contents' => [
                         [
