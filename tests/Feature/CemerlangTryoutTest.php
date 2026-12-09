@@ -1382,6 +1382,41 @@ class CemerlangTryoutTest extends TestCase
         $res->assertSee('Jika 3x = 15, maka nilai x adalah...');
         @unlink($imgDocxPath);
     }
+
+    public function test_gemini_uses_3_5_flash_lite_and_falls_back_on_deprecated_model(): void
+    {
+        $this->assertEquals('gemini-3.5-flash-lite', \App\Services\AiQuestionService::DEFAULT_MODEL);
+
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestFallbackKey');
+
+        \Illuminate\Support\Facades\Http::fake([
+            '*/models/gemini-3.5-flash-lite:generateContent' => \Illuminate\Support\Facades\Http::response([
+                'error' => ['message' => 'This model is not found or deprecated.'],
+            ], 404),
+            '*/models/gemini-2.5-flash-lite:generateContent' => \Illuminate\Support\Facades\Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'questions' => [[
+                                    'number' => 1,
+                                    'type' => 'pg',
+                                    'text' => 'Siapakah presiden pertama RI?',
+                                    'options' => ['A' => 'Soekarno', 'B' => 'Hatta'],
+                                    'correct_answer' => 'A',
+                                    'explanation' => 'Ir. Soekarno adalah presiden pertama RI.',
+                                ]],
+                            ]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $res = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi('1. Siapakah presiden pertama RI? A. Soekarno B. Hatta');
+        $this->assertTrue($res['success']);
+        $this->assertEquals('Siapakah presiden pertama RI?', $res['questions'][0]['text']);
+    }
 }
 
 

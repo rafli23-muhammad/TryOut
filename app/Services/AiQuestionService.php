@@ -7,7 +7,14 @@ use Illuminate\Support\Facades\Log;
 
 class AiQuestionService
 {
-    public const DEFAULT_MODEL = 'gemini-2.5-flash';
+    public const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+
+    public const FALLBACK_MODELS = [
+        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash-lite',
+        'gemini-3-flash',
+        'gemini-2.5-flash',
+    ];
 
     /**
      * Resolve Gemini API key from persistent TryoutDataStore settings or environment.
@@ -328,50 +335,71 @@ class AiQuestionService
     }
 
     /**
-     * Execute HTTP POST to Gemini REST API.
+     * Execute HTTP POST to Gemini REST API with automatic fallback across supported models.
      */
     protected static function callGemini(string $apiKey, array $parts, int $timeoutSeconds = 60): array
     {
-        $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . self::DEFAULT_MODEL . ':generateContent';
+        $configured = trim((string) env('GEMINI_MODEL', ''));
+        $models = array_values(array_unique(array_filter(array_merge(
+            [$configured, self::DEFAULT_MODEL],
+            self::FALLBACK_MODELS
+        ))));
 
-        try {
-            $response = Http::timeout($timeoutSeconds)
-                ->withHeaders([
-                    'Content-Type' => 'application/json',
-                    'x-goog-api-key' => $apiKey,
-                ])
-                ->post($url, [
-                    'contents' => [
-                        [
-                            'role' => 'user',
-                            'parts' => $parts,
+        $lastError = 'Gemini AI gagal merespons.';
+
+        foreach ($models as $idx => $model) {
+            $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . $model . ':generateContent';
+
+            try {
+                $response = Http::timeout($timeoutSeconds)
+                    ->withHeaders([
+                        'Content-Type' => 'application/json',
+                        'x-goog-api-key' => $apiKey,
+                    ])
+                    ->post($url, [
+                        'contents' => [
+                            [
+                                'role' => 'user',
+                                'parts' => $parts,
+                            ],
                         ],
-                    ],
-                    'generationConfig' => [
-                        'temperature' => 0.1,
-                        'responseMimeType' => 'application/json',
-                    ],
-                ]);
+                        'generationConfig' => [
+                            'temperature' => 0.1,
+                            'responseMimeType' => 'application/json',
+                        ],
+                    ]);
 
-            if (!$response->successful()) {
-                $body = $response->json();
-                $errMsg = $body['error']['message'] ?? ('HTTP ' . $response->status());
-                Log::warning('Gemini API request failed: ' . $errMsg);
-                return ['success' => false, 'error' => 'Gemini AI error: ' . $errMsg, 'text' => ''];
+                if (!$response->successful()) {
+                    $body = $response->json();
+                    $errMsg = $body['error']['message'] ?? ('HTTP ' . $response->status());
+                    $lastError = 'Gemini AI error: ' . $errMsg;
+                    Log::warning("Gemini API ({$model}) request failed: " . $errMsg);
+
+                    $isModelUnavailable = $response->status() === 404
+                        || preg_match('/no longer available|not found|not supported|deprecated/i', $errMsg);
+                    if ($isModelUnavailable && $idx < count($models) - 1) {
+                        continue;
+                    }
+
+                    return ['success' => false, 'error' => $lastError, 'text' => ''];
+                }
+
+                $json = $response->json();
+                $text = $json['candidates'][0]['content']['parts'][0]['text'] ?? '';
+
+                if (trim($text) === '') {
+                    return ['success' => false, 'error' => 'Respons AI kosong.', 'text' => ''];
+                }
+
+                return ['success' => true, 'error' => null, 'text' => $text];
+            } catch (\Throwable $e) {
+                $lastError = 'Koneksi ke Gemini AI gagal: ' . $e->getMessage();
+                Log::warning("Gemini API ({$model}) exception: " . $e->getMessage());
+                return ['success' => false, 'error' => $lastError, 'text' => ''];
             }
-
-            $json = $response->json();
-            $text = $json['candidates'][0]['content']['parts'][0]['text'] ?? '';
-
-            if (trim($text) === '') {
-                return ['success' => false, 'error' => 'Respons AI kosong.', 'text' => ''];
-            }
-
-            return ['success' => true, 'error' => null, 'text' => $text];
-        } catch (\Throwable $e) {
-            Log::warning('Gemini API exception: ' . $e->getMessage());
-            return ['success' => false, 'error' => 'Koneksi ke Gemini AI gagal: ' . $e->getMessage(), 'text' => ''];
         }
+
+        return ['success' => false, 'error' => $lastError, 'text' => ''];
     }
 
     /**
