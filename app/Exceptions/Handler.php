@@ -3,6 +3,7 @@
 namespace App\Exceptions;
 
 use Illuminate\Foundation\Exceptions\Handler as ExceptionHandler;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Throwable;
 
 class Handler extends ExceptionHandler
@@ -43,6 +44,29 @@ class Handler extends ExceptionHandler
     {
         $this->reportable(function (Throwable $e) {
             //
+        });
+
+        $this->renderable(function (HttpException $e, $request) {
+            if ($e->getStatusCode() !== 419) {
+                return null;
+            }
+
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'error' => 'Sesi halaman kedaluwarsa. Muat ulang halaman dan coba lagi.',
+                ], 419);
+            }
+
+            // Redirect cleanly with fresh CSRF token instead of dead white 419 page
+            $target = $request->headers->get('referer') ?: url('/');
+            if (str_contains($request->path(), 'admin')) {
+                $target = session('admin_id') ? ($request->headers->get('referer') ?: url('/admin/dashboard')) : url('/admin/login');
+            }
+
+            return redirect($target)->with(
+                'error',
+                'Halaman telah diperbarui karena sesi kedaluwarsa atau server baru di-update. Silakan kirim ulang formulir Anda.'
+            );
         });
     }
 }

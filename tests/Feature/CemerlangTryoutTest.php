@@ -1199,6 +1199,36 @@ class CemerlangTryoutTest extends TestCase
         $this->assertEquals('Turunan dari f(x) = x^3 adalah...', $lastAiQ['text']);
         @unlink($rawCsvPath);
     }
+
+    public function test_csrf_token_mismatch_redirects_gracefully_instead_of_blank_419(): void
+    {
+        $handler = app(\Illuminate\Contracts\Debug\ExceptionHandler::class);
+
+        $webReq = \Illuminate\Http\Request::create(
+            '/admin/packages/pkg_utbk_2026/word/parse',
+            'POST',
+            [],
+            [],
+            [],
+            ['HTTP_REFERER' => '/admin/packages/pkg_utbk_2026/questions']
+        );
+        $webReq->setLaravelSession(app('session.store'));
+
+        $webRes = $handler->render($webReq, new \Illuminate\Session\TokenMismatchException('CSRF token mismatch.'));
+        $this->assertEquals(302, $webRes->getStatusCode());
+        $this->assertEquals('Halaman telah diperbarui karena sesi kedaluwarsa atau server baru di-update. Silakan kirim ulang formulir Anda.', session('error'));
+
+        $jsonReq = \Illuminate\Http\Request::create(
+            '/admin/packages/pkg_utbk_2026/word/parse',
+            'POST',
+            [],
+            [],
+            [],
+            ['HTTP_ACCEPT' => 'application/json']
+        );
+        $jsonRes = $handler->render($jsonReq, new \Illuminate\Session\TokenMismatchException('CSRF token mismatch.'));
+        $this->assertEquals(419, $jsonRes->getStatusCode());
+    }
 }
 
 
