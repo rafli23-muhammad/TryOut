@@ -1112,6 +1112,93 @@ class CemerlangTryoutTest extends TestCase
 
         @unlink($pdfPath);
     }
+
+    public function test_word_and_excel_ai_extraction_and_semicolon_csv_import()
+    {
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+        \App\Services\AiQuestionService::saveApiKey('AIzaMockKeyForWordExcel');
+
+        // 1. Word (.docx) with Office Math <m:t> and no standard numbering parsed by AI
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'questions' => [[
+                                    'number' => 1,
+                                    'type' => 'pg',
+                                    'text' => 'Turunan dari f(x) = x^3 adalah...',
+                                    'options' => ['A' => 'x^2', 'B' => '3x^2', 'C' => '3x', 'D' => 'x^3'],
+                                    'correct_answer' => 'B',
+                                    'explanation' => 'Turunan x^n adalah n*x^(n-1), jadi 3x^2.',
+                                ]],
+                            ]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $docxPath = tempnam(sys_get_temp_dir(), 'word_math_') . '.docx';
+        $zip = new \ZipArchive();
+        $zip->open($docxPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        $xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <w:body>
+    <w:p><w:r><w:t>Turunan dari </w:t></w:r><m:oMath><m:r><m:t>f(x) = x^3</m:t></m:r></m:oMath><w:r><w:t> adalah?</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Pilihan: x^2 atau 3x^2 atau 3x atau x^3</w:t></w:r></w:p>
+  </w:body>
+</w:document>';
+        $zip->addFromString('word/document.xml', $xml);
+        $zip->close();
+
+        $uploadedDocx = new \Illuminate\Http\UploadedFile($docxPath, 'math_auto.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', null, true);
+        $wordRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/word/parse', [
+            'word_file' => $uploadedDocx,
+            'ai_refine' => '1',
+        ]);
+        $wordRes->assertStatus(200);
+        $wordRes->assertSee('Turunan dari f(x) = x^3 adalah...');
+        $wordRes->assertSee('3x^2');
+        @unlink($docxPath);
+
+        // 2. Semicolon-delimited CSV with custom headers imported directly
+        $csvPath = tempnam(sys_get_temp_dir(), 'csv_semi_') . '.csv';
+        file_put_contents($csvPath, "Pertanyaan;A;B;C;D;Kunci;Pembahasan\nBerapa 15 + 25?;30;35;40;45;C;15 + 25 = 40.\n");
+        $uploadedCsv = new \Illuminate\Http\UploadedFile($csvPath, 'soal_semi.csv', 'text/csv', null, true);
+
+        $csvRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/import-excel', [
+            'excel_file' => $uploadedCsv,
+            'ai_refine' => '1',
+        ]);
+        $csvRes->assertRedirect('/admin/packages/pkg_utbk_2026/questions');
+        $csvRes->assertSessionHas('success');
+
+        $data = TryoutDataStore::read();
+        $lastQ = collect($data['questions'])->last();
+        $this->assertEquals('Berapa 15 + 25?', $lastQ['text']);
+        $this->assertEquals('40', $lastQ['options']['C']);
+        $this->assertEquals('C', $lastQ['correct_answer']);
+        @unlink($csvPath);
+
+        // 3. Unstructured Excel/CSV fallback to Gemini AI
+        $rawCsvPath = tempnam(sys_get_temp_dir(), 'csv_raw_') . '.csv';
+        file_put_contents($rawCsvPath, "Catatan Bank Soal UTBK\nSoal acak tanpa kolom standar: Turunan f(x)=x^3\n");
+        $uploadedRawCsv = new \Illuminate\Http\UploadedFile($rawCsvPath, 'soal_acak.csv', 'text/csv', null, true);
+
+        $rawRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/import-excel', [
+            'excel_file' => $uploadedRawCsv,
+            'ai_refine' => '1',
+        ]);
+        $rawRes->assertRedirect('/admin/packages/pkg_utbk_2026/questions');
+        $rawRes->assertSessionHas('success');
+
+        $dataAfter = TryoutDataStore::read();
+        $lastAiQ = collect($dataAfter['questions'])->last();
+        $this->assertEquals('Turunan dari f(x) = x^3 adalah...', $lastAiQ['text']);
+        @unlink($rawCsvPath);
+    }
 }
 
 

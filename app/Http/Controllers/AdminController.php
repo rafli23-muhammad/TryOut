@@ -440,53 +440,101 @@ class AdminController extends Controller
         $file = $request->file('excel_file');
         $extension = strtolower($file->getClientOriginalExtension());
         $data = TryoutDataStore::read();
+        $package = collect($data['packages'] ?? [])->firstWhere('id', $packageId);
 
         $importedQuestions = [];
         $existingCount = collect($data['questions'] ?? [])->where('package_id', $packageId)->count();
         $shouldRefine = $request->boolean('ai_refine', true);
+        $allRows = [];
 
         try {
             if ($extension === 'csv' || $extension === 'txt') {
-                $handle = fopen($file->getRealPath(), 'r');
-                $isHeader = true;
-                while (($row = fgetcsv($handle, 4096, ',')) !== false) {
-                    if ($isHeader) {
-                        $isHeader = false;
-                        continue;
-                    }
-                    if (empty($row[2])) continue; // No question text
+                $rawContent = (string) file_get_contents($file->getRealPath());
+                $firstLine = strtok($rawContent, "\r\n") ?: '';
+                $delimiter = ',';
+                if (substr_count($firstLine, ';') > substr_count($firstLine, ',')) {
+                    $delimiter = ';';
+                } elseif (substr_count($firstLine, "\t") > substr_count($firstLine, ',')) {
+                    $delimiter = "\t";
+                }
 
-                    $parsed = $this->parseRowToQuestion($row, $packageId, $existingCount + count($importedQuestions) + 1);
-                    if ($parsed) {
-                        if ($shouldRefine) {
-                            $parsed = PdfQuestionExtractor::aiRefineQuestion($parsed);
-                        }
-                        $importedQuestions[] = $parsed;
+                $handle = fopen($file->getRealPath(), 'r');
+                while (($row = fgetcsv($handle, 8192, $delimiter)) !== false) {
+                    if (array_filter($row, fn($c) => trim((string) $c) !== '')) {
+                        $allRows[] = $row;
                     }
                 }
                 fclose($handle);
             } else {
                 $spreadsheet = IOFactory::load($file->getRealPath());
                 $sheet = $spreadsheet->getActiveSheet();
-                $rows = $sheet->toArray(null, true, true, false);
-
-                foreach (array_slice($rows, 1) as $row) {
-                    if (empty($row[2])) continue;
-                    $parsed = $this->parseRowToQuestion($row, $packageId, $existingCount + count($importedQuestions) + 1);
-                    if ($parsed) {
-                        if ($shouldRefine) {
-                            $parsed = PdfQuestionExtractor::aiRefineQuestion($parsed);
-                        }
-                        $importedQuestions[] = $parsed;
+                $rawRows = $sheet->toArray(null, true, true, false);
+                foreach ($rawRows as $row) {
+                    if (array_filter($row, fn($c) => trim((string) $c) !== '')) {
+                        $allRows[] = $row;
                     }
                 }
+            }
+
+            // Detect header mapping dynamically if present, else fallback to standard columns
+            $colMap = $this->detectSpreadsheetColumnMap($allRows[0] ?? []);
+            $dataRows = $colMap['has_header'] ? array_slice($allRows, 1) : $allRows;
+
+            foreach ($dataRows as $row) {
+                $parsed = $this->parseMappedRowToQuestion($row, $colMap, $packageId, $existingCount + count($importedQuestions) + 1);
+                if ($parsed) {
+                    $importedQuestions[] = $parsed;
+                }
+            }
+
+            $usedAiExtract = false;
+            // Fallback to Gemini AI if spreadsheet layout didn't match standard template (or custom format)
+            if (empty($importedQuestions) && !empty($allRows) && AiQuestionService::hasApiKey()) {
+                $tableLines = [];
+                foreach ($allRows as $r) {
+                    $tableLines[] = implode(' | ', array_map(fn($v) => trim((string) $v), $r));
+                }
+                $aiResult = AiQuestionService::extractQuestionsFromTextWithAi(
+                    implode("\n", $tableLines),
+                    'Excel / CSV',
+                    $package['title'] ?? ''
+                );
+                if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
+                    $usedAiExtract = true;
+                    foreach ($aiResult['questions'] as $aq) {
+                        $importedQuestions[] = [
+                            'id' => uniqid('q_' . ($aq['type'] ?? 'pg') . '_'),
+                            'package_id' => $packageId,
+                            'type' => $aq['type'] ?? 'pg',
+                            'number' => $existingCount + count($importedQuestions) + 1,
+                            'text' => $aq['text'] ?? '',
+                            'options' => $aq['options'] ?? [],
+                            'correct_answer' => $aq['correct_answer'] ?? 'A',
+                            'explanation' => $aq['explanation'] ?? 'Pembahasan dari ekstraksi AI Excel.',
+                            'created_at' => date('Y-m-d H:i:s'),
+                        ];
+                    }
+                }
+            }
+
+            if (!empty($importedQuestions) && $shouldRefine && !$usedAiExtract) {
+                $refinedResult = AiQuestionService::refineQuestionsWithAi($importedQuestions);
+                $refinedList = $refinedResult['questions'] ?? [];
+                foreach ($importedQuestions as $idx => &$iq) {
+                    if (isset($refinedList[$idx])) {
+                        $iq['text'] = $refinedList[$idx]['text'] ?? $iq['text'];
+                        $iq['options'] = !empty($refinedList[$idx]['options']) ? $refinedList[$idx]['options'] : $iq['options'];
+                        $iq['explanation'] = $refinedList[$idx]['explanation'] ?? $iq['explanation'];
+                    }
+                }
+                unset($iq);
             }
         } catch (\Exception $e) {
             return back()->with('error', 'Gagal memproses file Excel: ' . $e->getMessage());
         }
 
         if (empty($importedQuestions)) {
-            return back()->with('error', 'Tidak ada soal valid yang ditemukan dalam file Excel.');
+            return back()->with('error', 'Tidak ada soal valid yang ditemukan dalam file Excel/CSV ini.');
         }
 
         $data['questions'] = array_merge($data['questions'] ?? [], $importedQuestions);
@@ -494,6 +542,92 @@ class AdminController extends Controller
 
         return redirect('/admin/packages/' . $packageId . '/questions')
             ->with('success', 'Berhasil mengimpor ' . count($importedQuestions) . ' soal ke dalam paket try out' . ($shouldRefine ? ' (dibersihkan dengan AI)!' : '!'));
+    }
+
+    /**
+     * Detect column indices dynamically from Excel/CSV header row, falling back to template indices.
+     */
+    protected function detectSpreadsheetColumnMap(array $firstRow): array
+    {
+        $norm = array_map(fn($h) => strtolower(trim((string) $h)), $firstRow);
+        $joined = implode(' ', $norm);
+        $hasHeader = count($firstRow) >= 2 && (
+            str_contains($joined, 'soal')
+            || str_contains($joined, 'pertanyaan')
+            || str_contains($joined, 'kunci')
+            || str_contains($joined, 'opsi')
+        );
+
+        $map = [
+            'has_header' => $hasHeader,
+            'type' => 1,
+            'text' => 2,
+            'a' => 3,
+            'b' => 4,
+            'c' => 5,
+            'd' => 6,
+            'e' => 7,
+            'key' => 8,
+            'explanation' => 9,
+        ];
+
+        if (!$hasHeader) {
+            return $map;
+        }
+
+        // Reset optional fields to null when header row dictates custom column order
+        $map['type'] = null;
+        $map['text'] = null;
+        $map['a'] = null;
+        $map['b'] = null;
+        $map['c'] = null;
+        $map['d'] = null;
+        $map['e'] = null;
+        $map['key'] = null;
+        $map['explanation'] = null;
+
+        foreach ($norm as $idx => $h) {
+            if ($h === '') continue;
+            if (str_contains($h, 'tipe') || str_contains($h, 'type') || str_contains($h, 'jenis')) {
+                $map['type'] = $idx;
+            } elseif (str_contains($h, 'soal') || str_contains($h, 'pertanyaan') || str_contains($h, 'teks') || str_contains($h, 'question')) {
+                $map['text'] = $idx;
+            } elseif ($h === 'a' || str_contains($h, 'opsi a') || str_contains($h, 'pilihan a')) {
+                $map['a'] = $idx;
+            } elseif ($h === 'b' || str_contains($h, 'opsi b') || str_contains($h, 'pilihan b')) {
+                $map['b'] = $idx;
+            } elseif ($h === 'c' || str_contains($h, 'opsi c') || str_contains($h, 'pilihan c')) {
+                $map['c'] = $idx;
+            } elseif ($h === 'd' || str_contains($h, 'opsi d') || str_contains($h, 'pilihan d')) {
+                $map['d'] = $idx;
+            } elseif ($h === 'e' || str_contains($h, 'opsi e') || str_contains($h, 'pilihan e')) {
+                $map['e'] = $idx;
+            } elseif (str_contains($h, 'kunci') || str_contains($h, 'jawaban') || str_contains($h, 'key')) {
+                $map['key'] = $idx;
+            } elseif (str_contains($h, 'pembahasan') || str_contains($h, 'penjelasan') || str_contains($h, 'solusi')) {
+                $map['explanation'] = $idx;
+            }
+        }
+
+        return $map;
+    }
+
+    protected function parseMappedRowToQuestion(array $row, array $colMap, string $packageId, int $number): ?array
+    {
+        $get = fn($k, $default = '') => ($colMap[$k] !== null && isset($row[$colMap[$k]])) ? $row[$colMap[$k]] : $default;
+        $mappedRow = [
+            0 => $row[0] ?? $number,
+            1 => $get('type', 'pg'),
+            2 => $get('text', ''),
+            3 => $get('a', ''),
+            4 => $get('b', ''),
+            5 => $get('c', ''),
+            6 => $get('d', ''),
+            7 => $get('e', ''),
+            8 => $get('key', ''),
+            9 => $get('explanation', ''),
+        ];
+        return $this->parseRowToQuestion($mappedRow, $packageId, $number);
     }
 
     protected function parseRowToQuestion(array $row, string $packageId, int $number): ?array
@@ -682,21 +816,53 @@ class AdminController extends Controller
         $file = $request->file('word_file');
         $wordPath = $file->getRealPath();
 
+        $data = TryoutDataStore::read();
+        $package = collect($data['packages'] ?? [])->firstWhere('id', $packageId);
+
         $extraction = DocxQuestionExtractor::extract($wordPath, $packageId);
         $parsedQuestions = $extraction['questions'] ?? [];
         $extractedImages = $extraction['images'] ?? [];
+        $rawText = (string) ($extraction['raw_text'] ?? '');
+
+        $usedAiWord = false;
+        if (AiQuestionService::hasApiKey() && trim($rawText) !== '' && (empty($parsedQuestions) || $request->boolean('use_ai_word', true))) {
+            $aiResult = AiQuestionService::extractQuestionsFromTextWithAi($rawText, 'Word (.docx)', $package['title'] ?? '');
+            if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
+                $parsedQuestions = $aiResult['questions'];
+                $usedAiWord = true;
+
+                // Re-map extracted Word images onto AI questions mentioning diagrams
+                $assigned = [];
+                foreach ($parsedQuestions as &$pq) {
+                    if (empty($pq['image']) && preg_match('/(?:gambar|grafik|diagram|ilustrasi|tabel|denah|desain)/i', $pq['text'] ?? '')) {
+                        foreach ($extractedImages as $img) {
+                            if (!in_array($img['url'], $assigned, true)) {
+                                $pq['image'] = $img['url'];
+                                $assigned[] = $img['url'];
+                                break;
+                            }
+                        }
+                    }
+                }
+                unset($pq);
+            }
+        }
 
         if (empty($parsedQuestions)) {
-            return back()->with('error', 'Sistem tidak menemukan pola nomor soal (1., 2., dst) di dalam berkas Word ini. Pastikan berkas .docx memuat teks soal dan penomoran standar.');
+            return back()->with('error', 'Sistem tidak menemukan pola soal yang terbaca di dalam berkas Word ini. Pastikan berkas .docx memuat teks soal yang jelas.');
         }
 
         if ($request->boolean('ai_refine', true)) {
-            $refined = AiQuestionService::refineQuestionsWithAi($parsedQuestions);
-            $parsedQuestions = $refined['questions'] ?? $parsedQuestions;
+            if ($usedAiWord) {
+                foreach ($parsedQuestions as &$q) {
+                    $q = PdfQuestionExtractor::aiRefineQuestion($q);
+                }
+                unset($q);
+            } else {
+                $refined = AiQuestionService::refineQuestionsWithAi($parsedQuestions);
+                $parsedQuestions = $refined['questions'] ?? $parsedQuestions;
+            }
         }
-
-        $data = TryoutDataStore::read();
-        $package = collect($data['packages'] ?? [])->firstWhere('id', $packageId);
 
         return view('admin.pdf_preview', [
             'package' => $package,

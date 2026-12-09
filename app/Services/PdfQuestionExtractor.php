@@ -430,7 +430,7 @@ class PdfQuestionExtractor
      * Core line-by-line stream parser that accurately handles Questions, Options, Keys, Pembahasan,
      * inline multi-options (A. ... B. ...), flexible question prefixes, and trailing Answer Key tables.
      */
-    protected static function parseQuestionsStream(string $text, string $packageId): array
+    public static function parseQuestionsStream(string $text, string $packageId): array
     {
         // Split inline multiple-choice options on the same line (e.g. "A. 10   B. 20   C. 30")
         $text = preg_replace('/(?<=[^\n])\s{2,}([B-Eb-e][\.\)]\s+)/', "\n$1", $text);

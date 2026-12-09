@@ -45,6 +45,101 @@ class AiQuestionService
         return self::getApiKey() !== null;
     }
 
+    protected static function buildExtractionPrompt(string $sourceDesc, string $packageTitle = ''): string
+    {
+        return "Anda adalah sistem ekstraksi soal ujian Try Out Indonesia (SNBT / UTBK / TKA SD / TKA SMP / TKA SMA).\n"
+            . "Sumber dokumen: {$sourceDesc}\n"
+            . ($packageTitle !== '' ? "Nama Paket Target: {$packageTitle}\n" : '')
+            . "Tugas Anda:\n"
+            . "1. Baca seluruh isi dokumen secara teliti (termasuk jika berupa scan gambar, tabel, multi-kolom, penomoran otomatis, maupun rumus matematika).\n"
+            . "2. Ekstrak SEMUA butir soal yang ada beserta opsi jawaban, kunci jawaban, dan pembahasannya.\n"
+            . "3. Jika dokumen memuat kunci jawaban atau pembahasan di bagian akhir terpisah atau kolom tabel acak, cocokkan kembali ke nomor soal masing-masing.\n"
+            . "4. Rapikan rumus matematika menjadi format KaTeX (\$...\$ atau \$\$...\$\$) yang bersih dan mudah dibaca.\n"
+            . "5. Jika suatu soal belum memiliki kunci jawaban atau pembahasan di sumber, tetap ekstrak soal & opsinya dan lengkapi kunci jawaban + pembahasan singkat yang akurat.\n"
+            . "6. Kembalikan HANYA JSON valid dengan struktur persis seperti berikut:\n"
+            . '{"questions":[{"number":1,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"correct_answer":"A","explanation":"..."}]}' . "\n"
+            . "Aturan field:\n"
+            . "- type: 'pg' (Pilihan Ganda 1 jawaban), 'mcma' (Pilihan Ganda Kompleks >1 jawaban, correct_answer berupa array ['A','C']), atau 'tf' (Benar/Salah, options {'Benar':'Benar (True)','Salah':'Salah (False)'}, correct_answer 'Benar' atau 'Salah').\n"
+            . "- Jangan sertakan awalan '1. ' pada text atau 'A. ' pada isi opsi.\n"
+            . "- Pastikan seluruh soal terekstrak urut.";
+    }
+
+    /**
+     * Normalize raw AI JSON question items into consistent application schema.
+     */
+    protected static function normalizeAiQuestions(array $rawQuestions): array
+    {
+        $normalized = [];
+        foreach ($rawQuestions as $idx => $rq) {
+            if (!is_array($rq) || trim((string) ($rq['text'] ?? '')) === '') {
+                continue;
+            }
+            $type = strtolower(trim((string) ($rq['type'] ?? 'pg')));
+            if (!in_array($type, ['pg', 'mcma', 'tf'], true)) {
+                $type = 'pg';
+            }
+
+            $options = is_array($rq['options'] ?? null) ? $rq['options'] : [];
+            if ($type === 'tf') {
+                $options = ['Benar' => 'Benar (True)', 'Salah' => 'Salah (False)'];
+            }
+
+            $correct = $rq['correct_answer'] ?? ($type === 'tf' ? 'Benar' : 'A');
+            if ($type === 'mcma' && is_string($correct)) {
+                $correct = array_values(array_filter(array_map('trim', explode(',', strtoupper($correct)))));
+            } elseif ($type === 'pg' && is_array($correct)) {
+                $correct = strtoupper(trim((string) ($correct[0] ?? 'A')));
+            }
+
+            $normalized[] = PdfQuestionExtractor::aiRefineQuestion([
+                'number' => (int) ($rq['number'] ?? ($idx + 1)),
+                'type' => $type,
+                'text' => (string) $rq['text'],
+                'image' => $rq['image'] ?? null,
+                'options' => $options,
+                'correct_answer' => $correct,
+                'explanation' => (string) ($rq['explanation'] ?? 'Pembahasan dari ekstraksi AI.'),
+            ]);
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * Extract structured questions from raw Word / Excel / CSV text via Gemini AI.
+     */
+    public static function extractQuestionsFromTextWithAi(string $rawText, string $sourceLabel = 'Dokumen', string $packageTitle = ''): array
+    {
+        $apiKey = self::getApiKey();
+        if (!$apiKey) {
+            return ['success' => false, 'error' => 'Gemini API Key belum diatur.', 'questions' => []];
+        }
+
+        if (trim($rawText) === '') {
+            return ['success' => false, 'error' => 'Konten teks dokumen kosong.', 'questions' => []];
+        }
+
+        $parts = [
+            ['text' => self::buildExtractionPrompt($sourceLabel, $packageTitle)],
+            ['text' => "Konten dokumen ({$sourceLabel}):\n\n" . mb_substr($rawText, 0, 120000)],
+        ];
+
+        $response = self::callGemini($apiKey, $parts, 90);
+        if (!$response['success']) {
+            return ['success' => false, 'error' => $response['error'], 'questions' => []];
+        }
+
+        $decoded = self::decodeJsonPayload($response['text']);
+        $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
+        $normalized = is_array($rawQuestions) ? self::normalizeAiQuestions($rawQuestions) : [];
+
+        return [
+            'success' => !empty($normalized),
+            'error' => empty($normalized) ? 'AI tidak menemukan soal yang valid pada dokumen.' : null,
+            'questions' => $normalized,
+        ];
+    }
+
     /**
      * Extract structured questions directly from a PDF file (including scanned/image PDFs,
      * multi-column layouts, tables, and complex mathematical notation) via Gemini Multimodal API.
@@ -69,24 +164,7 @@ class AiQuestionService
         }
 
         $fileSize = filesize($pdfPath);
-        $parts = [];
-
-        $prompt = "Anda adalah sistem ekstraksi soal ujian Try Out Indonesia (SNBT / UTBK / TKA SD / TKA SMP / TKA SMA).\n"
-            . ($packageTitle !== '' ? "Nama Paket Target: {$packageTitle}\n" : '')
-            . "Tugas Anda:\n"
-            . "1. Baca seluruh isi dokumen PDF yang dilampirkan secara teliti (termasuk jika PDF berupa hasil scan gambar, dua kolom, tabel, maupun rumus matematika).\n"
-            . "2. Ekstrak SEMUA butir soal yang ada beserta opsi jawaban, kunci jawaban, dan pembahasannya.\n"
-            . "3. Jika dokumen memuat kunci jawaban atau pembahasan di bagian akhir terpisah, cocokkan kembali ke nomor soal masing-masing.\n"
-            . "4. Rapikan rumus matematika menjadi format KaTeX (\$...\$ atau \$\$...\$\$) yang bersih dan mudah dibaca.\n"
-            . "5. Jika suatu soal belum memiliki kunci jawaban atau pembahasan di PDF, tetap ekstrak soal & opsinya dan lengkapi kunci jawaban + pembahasan singkat yang akurat.\n"
-            . "6. Kembalikan HANYA JSON valid dengan struktur persis seperti berikut:\n"
-            . '{"questions":[{"number":1,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"correct_answer":"A","explanation":"..."}]}' . "\n"
-            . "Aturan field:\n"
-            . "- type: 'pg' (Pilihan Ganda 1 jawaban), 'mcma' (Pilihan Ganda Kompleks >1 jawaban, correct_answer berupa array ['A','C']), atau 'tf' (Benar/Salah, options {'Benar':'Benar (True)','Salah':'Salah (False)'}, correct_answer 'Benar' atau 'Salah').\n"
-            . "- Jangan sertakan awalan '1. ' pada text atau 'A. ' pada isi opsi.\n"
-            . "- Pastikan seluruh soal terekstrak urut.";
-
-        $parts[] = ['text' => $prompt];
+        $parts = [['text' => self::buildExtractionPrompt('PDF (.pdf)', $packageTitle)]];
 
         // Attach PDF bytes directly if within Gemini inline limit (~18 MB)
         if ($fileSize !== false && $fileSize > 0 && $fileSize <= 18 * 1024 * 1024) {
@@ -120,47 +198,7 @@ class AiQuestionService
 
         $decoded = self::decodeJsonPayload($response['text']);
         $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
-
-        if (empty($rawQuestions) || !is_array($rawQuestions)) {
-            return [
-                'success' => false,
-                'error' => 'AI tidak menemukan butir soal yang dapat dibaca pada PDF ini.',
-                'questions' => [],
-            ];
-        }
-
-        $normalized = [];
-        foreach ($rawQuestions as $idx => $rq) {
-            if (!is_array($rq) || trim((string) ($rq['text'] ?? '')) === '') {
-                continue;
-            }
-            $type = strtolower(trim((string) ($rq['type'] ?? 'pg')));
-            if (!in_array($type, ['pg', 'mcma', 'tf'], true)) {
-                $type = 'pg';
-            }
-
-            $options = is_array($rq['options'] ?? null) ? $rq['options'] : [];
-            if ($type === 'tf') {
-                $options = ['Benar' => 'Benar (True)', 'Salah' => 'Salah (False)'];
-            }
-
-            $correct = $rq['correct_answer'] ?? ($type === 'tf' ? 'Benar' : 'A');
-            if ($type === 'mcma' && is_string($correct)) {
-                $correct = array_values(array_filter(array_map('trim', explode(',', strtoupper($correct)))));
-            } elseif ($type === 'pg' && is_array($correct)) {
-                $correct = strtoupper(trim((string) ($correct[0] ?? 'A')));
-            }
-
-            $normalized[] = PdfQuestionExtractor::aiRefineQuestion([
-                'number' => (int) ($rq['number'] ?? ($idx + 1)),
-                'type' => $type,
-                'text' => (string) $rq['text'],
-                'image' => $rq['image'] ?? null,
-                'options' => $options,
-                'correct_answer' => $correct,
-                'explanation' => (string) ($rq['explanation'] ?? 'Pembahasan dari ekstraksi AI PDF.'),
-            ]);
-        }
+        $normalized = is_array($rawQuestions) ? self::normalizeAiQuestions($rawQuestions) : [];
 
         return [
             'success' => !empty($normalized),
