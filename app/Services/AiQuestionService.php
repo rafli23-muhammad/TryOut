@@ -110,19 +110,65 @@ class AiQuestionService
      */
     public static function extractQuestionsFromTextWithAi(string $rawText, string $sourceLabel = 'Dokumen', string $packageTitle = ''): array
     {
+        return self::extractQuestionsFromDocumentWithAi($rawText, [], $sourceLabel, $packageTitle);
+    }
+
+    /**
+     * Extract structured questions from Word / Excel / document text and/or embedded question images via Gemini AI.
+     */
+    public static function extractQuestionsFromDocumentWithAi(string $rawText, array $imagePaths = [], string $sourceLabel = 'Dokumen', string $packageTitle = ''): array
+    {
         $apiKey = self::getApiKey();
         if (!$apiKey) {
             return ['success' => false, 'error' => 'Gemini API Key belum diatur.', 'questions' => []];
         }
 
-        if (trim($rawText) === '') {
-            return ['success' => false, 'error' => 'Konten teks dokumen kosong.', 'questions' => []];
+        $cleanText = trim($rawText);
+        $validImages = [];
+        $totalBytes = 0;
+        foreach ($imagePaths as $imgPath) {
+            if (!is_string($imgPath) || !file_exists($imgPath) || !is_readable($imgPath)) {
+                continue;
+            }
+            $size = @filesize($imgPath);
+            if ($size === false || $size <= 500 || ($totalBytes + $size) > 15 * 1024 * 1024) {
+                continue;
+            }
+            $ext = strtolower(pathinfo($imgPath, PATHINFO_EXTENSION));
+            $mime = match ($ext) {
+                'jpg', 'jpeg' => 'image/jpeg',
+                'webp' => 'image/webp',
+                'gif' => 'image/gif',
+                default => 'image/png',
+            };
+            $rawBytes = @file_get_contents($imgPath);
+            if (is_string($rawBytes) && $rawBytes !== '') {
+                $validImages[] = [
+                    'inline_data' => [
+                        'mime_type' => $mime,
+                        'data' => base64_encode($rawBytes),
+                    ],
+                ];
+                $totalBytes += $size;
+                if (count($validImages) >= 16) {
+                    break;
+                }
+            }
+        }
+
+        if ($cleanText === '' && empty($validImages)) {
+            return ['success' => false, 'error' => 'Konten teks dan gambar dokumen kosong.', 'questions' => []];
         }
 
         $parts = [
             ['text' => self::buildExtractionPrompt($sourceLabel, $packageTitle)],
-            ['text' => "Konten dokumen ({$sourceLabel}):\n\n" . mb_substr($rawText, 0, 120000)],
         ];
+        if ($cleanText !== '') {
+            $parts[] = ['text' => "Konten teks dokumen ({$sourceLabel}):\n\n" . mb_substr($rawText, 0, 120000)];
+        }
+        foreach ($validImages as $imgPart) {
+            $parts[] = $imgPart;
+        }
 
         $response = self::callGemini($apiKey, $parts, 90);
         if (!$response['success']) {

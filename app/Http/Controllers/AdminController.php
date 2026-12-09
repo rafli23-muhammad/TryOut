@@ -810,10 +810,15 @@ class AdminController extends Controller
         if ($redirect = $this->checkAdminAuth()) return $redirect;
 
         $request->validate([
-            'word_file' => 'required|file|mimes:docx,doc,zip',
+            'word_file' => 'required|file|max:25600',
         ]);
 
         $file = $request->file('word_file');
+        $ext = strtolower((string) $file->getClientOriginalExtension());
+        if ($ext !== '' && !in_array($ext, ['doc', 'docx', 'rtf', 'odt', 'zip'], true)) {
+            return back()->with('error', 'Format berkas tidak didukung. Gunakan file Microsoft Word (.docx atau .doc).');
+        }
+
         $wordPath = $file->getRealPath();
 
         $data = TryoutDataStore::read();
@@ -823,10 +828,19 @@ class AdminController extends Controller
         $parsedQuestions = $extraction['questions'] ?? [];
         $extractedImages = $extraction['images'] ?? [];
         $rawText = (string) ($extraction['raw_text'] ?? '');
+        $imagePaths = array_values(array_filter(array_column($extractedImages, 'path')));
 
         $usedAiWord = false;
-        if (AiQuestionService::hasApiKey() && trim($rawText) !== '' && (empty($parsedQuestions) || $request->boolean('use_ai_word', true))) {
-            $aiResult = AiQuestionService::extractQuestionsFromTextWithAi($rawText, 'Word (.docx)', $package['title'] ?? '');
+        $aiError = null;
+        $hasContent = trim($rawText) !== '' || !empty($imagePaths);
+
+        if (AiQuestionService::hasApiKey() && $hasContent && (empty($parsedQuestions) || !empty($imagePaths) || $request->boolean('use_ai_word', true))) {
+            $aiResult = AiQuestionService::extractQuestionsFromDocumentWithAi(
+                $rawText,
+                $imagePaths,
+                'Word (.' . ($ext ?: 'docx') . ')',
+                $package['title'] ?? ''
+            );
             if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
                 $parsedQuestions = $aiResult['questions'];
                 $usedAiWord = true;
@@ -845,11 +859,22 @@ class AdminController extends Controller
                     }
                 }
                 unset($pq);
+            } else {
+                $aiError = $aiResult['error'] ?? null;
             }
         }
 
         if (empty($parsedQuestions)) {
-            return back()->with('error', 'Sistem tidak menemukan pola soal yang terbaca di dalam berkas Word ini. Pastikan berkas .docx memuat teks soal yang jelas.');
+            if ($aiError) {
+                return back()->with('error', 'Gagal membaca soal dari berkas Word (' . $aiError . '). Pastikan format file .docx / .doc jelas atau coba ekspor ulang ke PDF.');
+            }
+            if (!empty($imagePaths) && trim($rawText) === '' && !AiQuestionService::hasApiKey()) {
+                return back()->with('error', 'Berkas Word ini hanya berisi gambar/screenshot soal tanpa teks. Aktifkan Gemini API Key agar AI dapat membaca soal dari gambar secara otomatis.');
+            }
+            if (trim($rawText) === '' && empty($imagePaths)) {
+                return back()->with('error', 'Tidak ada teks maupun gambar yang berhasil dibaca dari berkas Word ini. Pastikan file .doc/.docx tidak terenkripsi password atau kosong.');
+            }
+            return back()->with('error', 'Sistem tidak menemukan pola soal yang terbaca di dalam berkas Word ini. Pastikan soal memiliki nomor dan opsi yang jelas.');
         }
 
         if ($request->boolean('ai_refine', true)) {
@@ -868,7 +893,7 @@ class AdminController extends Controller
             'package' => $package,
             'extractedQuestions' => $parsedQuestions,
             'extractedImages' => $extractedImages,
-            'sourceType' => 'Word (.docx)',
+            'sourceType' => $usedAiWord ? 'Word via AI Gemini' : 'Word (.' . ($ext ?: 'docx') . ')',
         ]);
     }
 

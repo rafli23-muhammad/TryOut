@@ -199,6 +199,13 @@
                     <span>{{ session('error') }}</span>
                 </div>
             @endif
+
+            @if($errors->any())
+                <div class="flex items-center p-3 sm:p-3.5 mb-3 text-rose-800 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold">
+                    <i class="fa-solid fa-circle-exclamation text-rose-600 text-base mr-2.5 shrink-0"></i>
+                    <span>{{ $errors->first() }}</span>
+                </div>
+            @endif
         </div>
 
         <main class="flex-1 p-3.5 sm:p-6">

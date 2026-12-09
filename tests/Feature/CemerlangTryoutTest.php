@@ -1229,6 +1229,159 @@ class CemerlangTryoutTest extends TestCase
         $jsonRes = $handler->render($jsonReq, new \Illuminate\Session\TokenMismatchException('CSRF token mismatch.'));
         $this->assertEquals(419, $jsonRes->getStatusCode());
     }
+
+    public function test_word_docx_with_auto_numbering_namespaces_and_legacy_doc_formats_work(): void
+    {
+        // 1. DOCX with custom namespaces (w14:, mc:AlternateContent) & automatic list numbering (numbering.xml)
+        $docxPath = tempnam(sys_get_temp_dir(), 'num_') . '.docx';
+        $zip = new \ZipArchive();
+        $zip->open($docxPath, \ZipArchive::CREATE);
+        $zip->addFromString('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>');
+        $zip->addFromString('word/numbering.xml', '<?xml version="1.0" encoding="UTF-8"?>
+            <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:abstractNum w:abstractNumId="10">
+                    <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/></w:lvl>
+                    <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="upperLetter"/></w:lvl>
+                </w:abstractNum>
+                <w:num w:numId="5"><w:abstractNumId w:val="10"/></w:num>
+            </w:numbering>');
+        $zip->addFromString('word/document.xml', '<?xml version="1.0" encoding="UTF-8"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                        xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"
+                        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+                <w:body>
+                    <w:p w14:paraId="AAAA"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr></w:pPr>
+                        <w:r><w:t>Hasil dari 12 + 8 adalah...</w:t></w:r>
+                    </w:p>
+                    <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="5"/></w:numPr></w:pPr><w:r><w:t>18</w:t></w:r></w:p>
+                    <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="5"/></w:numPr></w:pPr><w:r><w:t>20</w:t></w:r></w:p>
+                    <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="5"/></w:numPr></w:pPr><w:r><w:t>22</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>Kunci: B</w:t></w:r></w:p>
+                </w:body>
+            </w:document>');
+        $zip->close();
+
+        $docxExtracted = \App\Services\DocxQuestionExtractor::extract($docxPath, 'pkg_utbk_2026');
+        $this->assertNotEmpty($docxExtracted['questions']);
+        $this->assertEquals('Hasil dari 12 + 8 adalah...', $docxExtracted['questions'][0]['text']);
+        $this->assertEquals('20', $docxExtracted['questions'][0]['options']['B'] ?? null);
+        $this->assertEquals('B', $docxExtracted['questions'][0]['correct_answer']);
+        @unlink($docxPath);
+
+        // 2. Legacy .doc saved as RTF
+        $rtfPath = tempnam(sys_get_temp_dir(), 'rtf_') . '.doc';
+        file_put_contents($rtfPath, "{\\rtf1\\ansi{\\fonttbl\\f0 Arial;}\\pard 1. Ibukota Jawa Barat adalah...\\par A. Surabaya\\par B. Bandung\\par C. Semarang\\par Kunci: B\\par}");
+        $rtfExtracted = \App\Services\DocxQuestionExtractor::extract($rtfPath, 'pkg_utbk_2026');
+        $this->assertNotEmpty($rtfExtracted['questions']);
+        $this->assertEquals('Ibukota Jawa Barat adalah...', $rtfExtracted['questions'][0]['text']);
+        $this->assertEquals('Bandung', $rtfExtracted['questions'][0]['options']['B'] ?? null);
+        @unlink($rtfPath);
+
+        // 3. Legacy .doc saved as HTML
+        $htmlDocPath = tempnam(sys_get_temp_dir(), 'htm_') . '.doc';
+        file_put_contents($htmlDocPath, '<html><body><p>1. Rumus luas persegi sisi s adalah...</p><p>A. 4s</p><p>B. s^2</p><p>C. 2s</p><p>Kunci: B</p></body></html>');
+        $htmlExtracted = \App\Services\DocxQuestionExtractor::extract($htmlDocPath, 'pkg_utbk_2026');
+        $this->assertNotEmpty($htmlExtracted['questions']);
+        $this->assertEquals('Rumus luas persegi sisi s adalah...', $htmlExtracted['questions'][0]['text']);
+        @unlink($htmlDocPath);
+
+        // 4. Genuine OLE2 binary .doc (minimal 512-byte header + FAT + Dir + WordDocument stream with fcMin..fcMac)
+        $olePath = tempnam(sys_get_temp_dir(), 'ole_') . '.doc';
+        $textPayload = "1. Nilai sin 90 derajat adalah...\rA. 0\rB. 1\rC. 0.5\rKunci: B\r";
+        $fcMin = 0x400;
+        $fcMac = $fcMin + strlen($textPayload);
+        $wordStream = str_repeat("\x00", $fcMin) . $textPayload;
+        $wordStream = str_pad($wordStream, (int) ceil(strlen($wordStream) / 512) * 512, "\x00");
+        $wordSectorsCount = intdiv(strlen($wordStream), 512);
+
+        // Sector layout: sec 0..k-1 = WordDocument, sec k = Dir, sec k+1 = FAT
+        $dirSecId = $wordSectorsCount;
+        $fatSecId = $wordSectorsCount + 1;
+
+        $header = "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" . str_repeat("\x00", 16)
+            . pack('vv', 0x003E, 0x0003) // minor/major version
+            . pack('v', 0xFFFE)          // little endian
+            . pack('vv', 9, 6)           // sector shift 512, mini 64
+            . str_repeat("\x00", 6)
+            . pack('VV', 0, 1)           // csectDir, csectFat
+            . pack('V', $dirSecId)       // sectDirStart
+            . pack('VV', 0, 4096)        // signature, miniCutoff
+            . pack('VVVV', 0xFFFFFFFE, 0, 0xFFFFFFFE, 0);
+        // Write fcMin / fcMac into WordDocument FIB
+        $wordStream = substr_replace($wordStream, pack('VV', $fcMin, $fcMac), 0x18, 8);
+
+        $difat = pack('V', $fatSecId) . str_repeat("\xFF\xFF\xFF\xFF", 108);
+        $header = str_pad($header . $difat, 512, "\xFF");
+
+        // Directory: Entry 0 Root Entry, Entry 1 WordDocument
+        $rootName = mb_convert_encoding("Root Entry\x00", 'UTF-16LE', 'UTF-8');
+        $rootEntry = str_pad($rootName, 64, "\x00")
+            . pack('v', strlen($rootName)) . chr(5) . chr(1) . str_repeat("\xFF", 12)
+            . str_repeat("\x00", 36) . pack('VV', 0xFFFFFFFE, 0) . "\x00\x00\x00\x00";
+        $wdName = mb_convert_encoding("WordDocument\x00", 'UTF-16LE', 'UTF-8');
+        $wdEntry = str_pad($wdName, 64, "\x00")
+            . pack('v', strlen($wdName)) . chr(2) . chr(1) . str_repeat("\xFF", 12)
+            . str_repeat("\x00", 36) . pack('VV', 0, strlen($wordStream)) . "\x00\x00\x00\x00";
+        $dirSector = str_pad($rootEntry . $wdEntry, 512, "\x00");
+
+        // FAT sector
+        $fatData = '';
+        for ($s = 0; $s < $wordSectorsCount; $s++) {
+            $next = ($s + 1 < $wordSectorsCount) ? ($s + 1) : 0xFFFFFFFE;
+            $fatData .= pack('V', $next);
+        }
+        $fatData .= pack('V', 0xFFFFFFFE); // dirSecId
+        $fatData .= pack('V', 0xFFFFFFFD); // fatSecId
+        $fatSector = str_pad($fatData, 512, "\xFF");
+
+        file_put_contents($olePath, $header . $wordStream . $dirSector . $fatSector);
+        $oleExtracted = \App\Services\DocxQuestionExtractor::extract($olePath, 'pkg_utbk_2026');
+        $this->assertNotEmpty($oleExtracted['questions']);
+        $this->assertEquals('Nilai sin 90 derajat adalah...', $oleExtracted['questions'][0]['text']);
+        $this->assertEquals('1', $oleExtracted['questions'][0]['options']['B'] ?? null);
+        @unlink($olePath);
+
+        // 5. Image-only DOCX (screenshots pasted in Word with zero text) parsed via Gemini Multimodal AI
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+        $this->withSession($adminSession)->post('/admin/ai-settings', ['gemini_api_key' => 'AQ.TestImageDocxKey']);
+
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'questions' => [[
+                                    'number' => 1,
+                                    'type' => 'pg',
+                                    'text' => 'Jika 3x = 15, maka nilai x adalah...',
+                                    'options' => ['A' => '3', 'B' => '5', 'C' => '7'],
+                                    'correct_answer' => 'B',
+                                    'explanation' => '15 / 3 = 5',
+                                ]],
+                            ]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $imgDocxPath = tempnam(sys_get_temp_dir(), 'imgdoc_') . '.docx';
+        $iz = new \ZipArchive();
+        $iz->open($imgDocxPath, \ZipArchive::CREATE);
+        $iz->addFromString('word/document.xml', '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r/></w:p></w:body></w:document>');
+        $iz->addFromString('word/media/image1.png', str_repeat("\x89PNG\r\n\x1a\nDATA", 80));
+        $iz->close();
+
+        $upload = new \Illuminate\Http\UploadedFile($imgDocxPath, 'soal_gambar.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', null, true);
+        $res = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/word/parse', [
+            'word_file' => $upload,
+            'ai_refine' => '1',
+        ]);
+        $res->assertStatus(200);
+        $res->assertSee('Jika 3x = 15, maka nilai x adalah...');
+        @unlink($imgDocxPath);
+    }
 }
 
 

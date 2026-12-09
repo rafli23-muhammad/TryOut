@@ -278,18 +278,18 @@
                 @csrf
                 <div class="bg-blue-50/70 p-4 rounded-2xl border border-blue-200/80 text-xs text-blue-900 leading-relaxed">
                     <b class="flex items-center text-blue-950 mb-1">
-                        <i class="fa-solid fa-circle-info mr-1.5 text-blue-600"></i> Ekstraksi Cerdas Dokumen Word (.docx):
+                        <i class="fa-solid fa-circle-info mr-1.5 text-blue-600"></i> Ekstraksi Cerdas Dokumen Word (.docx &amp; .doc):
                     </b>
                     <ul class="list-disc list-inside space-y-0.5 text-blue-800 text-[11px]">
-                        <li>Mengekstrak naskah soal, pilihan A-E, dan pembahasan dari file Word.</li>
-                        <li>Mengekstrak gambar ilustrasi / grafik yang disisipkan di dalam naskah .docx.</li>
+                        <li>Mendukung format <b>.docx</b>, <b>.doc</b> (Word lama / RTF / HTML), penomoran otomatis, maupun tabel.</li>
+                        <li>Mengekstrak gambar ilustrasi/screenshot soal di dalam Word dan membacanya otomatis dengan Gemini AI.</li>
                         <li>Merapikan simbol matematika dan notasi pecahan/eksponen.</li>
                     </ul>
                 </div>
 
                 <div>
-                    <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1.5">Pilih Berkas Word (.docx)</label>
-                    <input type="file" name="word_file" required accept=".docx,.doc" class="w-full text-xs text-slate-600 file:mr-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-blue-600 file:text-white hover:file:bg-blue-700 border border-slate-300 rounded-xl p-1.5">
+                    <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1.5">Pilih Berkas Word (.docx / .doc)</label>
+                    <input type="file" name="word_file" required accept=".docx,.doc,.rtf" class="w-full text-xs text-slate-600 file:mr-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-blue-600 file:text-white hover:file:bg-blue-700 border border-slate-300 rounded-xl p-1.5">
                 </div>
 
                 <!-- AI Refine Checkbox -->
