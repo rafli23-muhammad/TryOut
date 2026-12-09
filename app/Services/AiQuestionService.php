@@ -1,0 +1,318 @@
+<?php
+
+namespace App\Services;
+
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+
+class AiQuestionService
+{
+    public const DEFAULT_MODEL = 'gemini-2.5-flash';
+
+    /**
+     * Resolve Gemini API key from persistent TryoutDataStore settings or environment.
+     */
+    public static function getApiKey(): ?string
+    {
+        $data = TryoutDataStore::read();
+        $stored = trim((string) ($data['ai_settings']['gemini_api_key'] ?? ''));
+        if ($stored !== '') {
+            return $stored;
+        }
+
+        $envKey = trim((string) (env('GEMINI_API_KEY') ?? config('services.gemini.key', '')));
+        return $envKey !== '' ? $envKey : null;
+    }
+
+    /**
+     * Save Gemini API key into persistent TryoutDataStore.
+     */
+    public static function saveApiKey(?string $apiKey): void
+    {
+        $data = TryoutDataStore::read();
+        $clean = trim((string) $apiKey);
+        if ($clean === '') {
+            unset($data['ai_settings']['gemini_api_key']);
+        } else {
+            $data['ai_settings']['gemini_api_key'] = $clean;
+        }
+        $data['ai_settings']['updated_at'] = date('Y-m-d H:i:s');
+        TryoutDataStore::write($data);
+    }
+
+    public static function hasApiKey(): bool
+    {
+        return self::getApiKey() !== null;
+    }
+
+    /**
+     * Extract structured questions directly from a PDF file (including scanned/image PDFs,
+     * multi-column layouts, tables, and complex mathematical notation) via Gemini Multimodal API.
+     */
+    public static function extractQuestionsFromPdfWithAi(string $pdfPath, string $rawText = '', string $packageTitle = ''): array
+    {
+        $apiKey = self::getApiKey();
+        if (!$apiKey) {
+            return [
+                'success' => false,
+                'error' => 'Gemini API Key belum diatur.',
+                'questions' => [],
+            ];
+        }
+
+        if (!file_exists($pdfPath)) {
+            return [
+                'success' => false,
+                'error' => 'Berkas PDF tidak ditemukan.',
+                'questions' => [],
+            ];
+        }
+
+        $fileSize = filesize($pdfPath);
+        $parts = [];
+
+        $prompt = "Anda adalah sistem ekstraksi soal ujian Try Out Indonesia (SNBT / UTBK / TKA SD / TKA SMP / TKA SMA).\n"
+            . ($packageTitle !== '' ? "Nama Paket Target: {$packageTitle}\n" : '')
+            . "Tugas Anda:\n"
+            . "1. Baca seluruh isi dokumen PDF yang dilampirkan secara teliti (termasuk jika PDF berupa hasil scan gambar, dua kolom, tabel, maupun rumus matematika).\n"
+            . "2. Ekstrak SEMUA butir soal yang ada beserta opsi jawaban, kunci jawaban, dan pembahasannya.\n"
+            . "3. Jika dokumen memuat kunci jawaban atau pembahasan di bagian akhir terpisah, cocokkan kembali ke nomor soal masing-masing.\n"
+            . "4. Rapikan rumus matematika menjadi format KaTeX (\$...\$ atau \$\$...\$\$) yang bersih dan mudah dibaca.\n"
+            . "5. Jika suatu soal belum memiliki kunci jawaban atau pembahasan di PDF, tetap ekstrak soal & opsinya dan lengkapi kunci jawaban + pembahasan singkat yang akurat.\n"
+            . "6. Kembalikan HANYA JSON valid dengan struktur persis seperti berikut:\n"
+            . '{"questions":[{"number":1,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"correct_answer":"A","explanation":"..."}]}' . "\n"
+            . "Aturan field:\n"
+            . "- type: 'pg' (Pilihan Ganda 1 jawaban), 'mcma' (Pilihan Ganda Kompleks >1 jawaban, correct_answer berupa array ['A','C']), atau 'tf' (Benar/Salah, options {'Benar':'Benar (True)','Salah':'Salah (False)'}, correct_answer 'Benar' atau 'Salah').\n"
+            . "- Jangan sertakan awalan '1. ' pada text atau 'A. ' pada isi opsi.\n"
+            . "- Pastikan seluruh soal terekstrak urut.";
+
+        $parts[] = ['text' => $prompt];
+
+        // Attach PDF bytes directly if within Gemini inline limit (~18 MB)
+        if ($fileSize !== false && $fileSize > 0 && $fileSize <= 18 * 1024 * 1024) {
+            $base64Pdf = base64_encode(file_get_contents($pdfPath));
+            $parts[] = [
+                'inline_data' => [
+                    'mime_type' => 'application/pdf',
+                    'data' => $base64Pdf,
+                ],
+            ];
+        } elseif (trim($rawText) !== '') {
+            $parts[] = [
+                'text' => "Teks hasil ekstraksi PDF:\n" . mb_substr($rawText, 0, 120000),
+            ];
+        } else {
+            return [
+                'success' => false,
+                'error' => 'Ukuran file PDF melebihi 18MB dan tidak memiliki lapisan teks.',
+                'questions' => [],
+            ];
+        }
+
+        $response = self::callGemini($apiKey, $parts, 90);
+        if (!$response['success']) {
+            return [
+                'success' => false,
+                'error' => $response['error'],
+                'questions' => [],
+            ];
+        }
+
+        $decoded = self::decodeJsonPayload($response['text']);
+        $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
+
+        if (empty($rawQuestions) || !is_array($rawQuestions)) {
+            return [
+                'success' => false,
+                'error' => 'AI tidak menemukan butir soal yang dapat dibaca pada PDF ini.',
+                'questions' => [],
+            ];
+        }
+
+        $normalized = [];
+        foreach ($rawQuestions as $idx => $rq) {
+            if (!is_array($rq) || trim((string) ($rq['text'] ?? '')) === '') {
+                continue;
+            }
+            $type = strtolower(trim((string) ($rq['type'] ?? 'pg')));
+            if (!in_array($type, ['pg', 'mcma', 'tf'], true)) {
+                $type = 'pg';
+            }
+
+            $options = is_array($rq['options'] ?? null) ? $rq['options'] : [];
+            if ($type === 'tf') {
+                $options = ['Benar' => 'Benar (True)', 'Salah' => 'Salah (False)'];
+            }
+
+            $correct = $rq['correct_answer'] ?? ($type === 'tf' ? 'Benar' : 'A');
+            if ($type === 'mcma' && is_string($correct)) {
+                $correct = array_values(array_filter(array_map('trim', explode(',', strtoupper($correct)))));
+            } elseif ($type === 'pg' && is_array($correct)) {
+                $correct = strtoupper(trim((string) ($correct[0] ?? 'A')));
+            }
+
+            $normalized[] = PdfQuestionExtractor::aiRefineQuestion([
+                'number' => (int) ($rq['number'] ?? ($idx + 1)),
+                'type' => $type,
+                'text' => (string) $rq['text'],
+                'image' => $rq['image'] ?? null,
+                'options' => $options,
+                'correct_answer' => $correct,
+                'explanation' => (string) ($rq['explanation'] ?? 'Pembahasan dari ekstraksi AI PDF.'),
+            ]);
+        }
+
+        return [
+            'success' => !empty($normalized),
+            'error' => empty($normalized) ? 'AI tidak menemukan soal yang valid.' : null,
+            'questions' => $normalized,
+        ];
+    }
+
+    /**
+     * Refine already extracted questions using Gemini AI (with seamless local fallback).
+     */
+    public static function refineQuestionsWithAi(array $questions): array
+    {
+        // Always apply local math cleanup & arrow formatting first
+        $locallyRefined = array_map(fn($q) => PdfQuestionExtractor::aiRefineQuestion($q), $questions);
+
+        $apiKey = self::getApiKey();
+        if (!$apiKey || empty($locallyRefined)) {
+            return [
+                'questions' => $locallyRefined,
+                'used_ai' => false,
+            ];
+        }
+
+        $payloadItems = [];
+        foreach ($locallyRefined as $idx => $q) {
+            $payloadItems[] = [
+                'index' => $idx,
+                'type' => $q['type'] ?? 'pg',
+                'text' => $q['text'] ?? '',
+                'options' => $q['options'] ?? [],
+                'correct_answer' => $q['correct_answer'] ?? 'A',
+                'explanation' => $q['explanation'] ?? '',
+            ];
+        }
+
+        $prompt = "Rapikan soal ujian berikut:\n"
+            . "1. Bersihkan typo OCR/PDF dan format rumus matematika dengan KaTeX (\$...\$ atau \$\$...\$\$).\n"
+            . "2. Pertahankan panah '→' bila sudah ada atau format langkah pembahasan dengan rapi.\n"
+            . "3. Jika explanation masih generik ('Pembahasan hasil ekstraksi berkas PDF.' atau 'Pembahasan belum tersedia.'), tuliskan pembahasan singkat yang jelas dan benar sesuai kunci jawaban.\n"
+            . "Kembalikan JSON valid: {\"questions\":[{\"index\":0,\"text\":\"...\",\"options\":{\"A\":\"...\"},\"explanation\":\"...\"}]}\n\n"
+            . json_encode($payloadItems, JSON_UNESCAPED_UNICODE);
+
+        $response = self::callGemini($apiKey, [['text' => $prompt]], 60);
+        if (!$response['success']) {
+            return [
+                'questions' => $locallyRefined,
+                'used_ai' => false,
+                'warning' => $response['error'],
+            ];
+        }
+
+        $decoded = self::decodeJsonPayload($response['text']);
+        $aiList = $decoded['questions'] ?? [];
+        if (!is_array($aiList) || empty($aiList)) {
+            return [
+                'questions' => $locallyRefined,
+                'used_ai' => false,
+            ];
+        }
+
+        foreach ($aiList as $aiItem) {
+            $idx = $aiItem['index'] ?? null;
+            if ($idx !== null && isset($locallyRefined[$idx])) {
+                if (!empty($aiItem['text'])) {
+                    $locallyRefined[$idx]['text'] = trim((string) $aiItem['text']);
+                }
+                if (!empty($aiItem['options']) && is_array($aiItem['options'])) {
+                    $locallyRefined[$idx]['options'] = array_merge($locallyRefined[$idx]['options'], $aiItem['options']);
+                }
+                if (!empty($aiItem['explanation'])) {
+                    $locallyRefined[$idx]['explanation'] = trim((string) $aiItem['explanation']);
+                }
+            }
+        }
+
+        return [
+            'questions' => $locallyRefined,
+            'used_ai' => true,
+        ];
+    }
+
+    /**
+     * Execute HTTP POST to Gemini REST API.
+     */
+    protected static function callGemini(string $apiKey, array $parts, int $timeoutSeconds = 60): array
+    {
+        $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . self::DEFAULT_MODEL . ':generateContent?key=' . urlencode($apiKey);
+
+        try {
+            $response = Http::timeout($timeoutSeconds)
+                ->withHeaders(['Content-Type' => 'application/json'])
+                ->post($url, [
+                    'contents' => [
+                        [
+                            'role' => 'user',
+                            'parts' => $parts,
+                        ],
+                    ],
+                    'generationConfig' => [
+                        'temperature' => 0.1,
+                        'responseMimeType' => 'application/json',
+                    ],
+                ]);
+
+            if (!$response->successful()) {
+                $body = $response->json();
+                $errMsg = $body['error']['message'] ?? ('HTTP ' . $response->status());
+                Log::warning('Gemini API request failed: ' . $errMsg);
+                return ['success' => false, 'error' => 'Gemini AI error: ' . $errMsg, 'text' => ''];
+            }
+
+            $json = $response->json();
+            $text = $json['candidates'][0]['content']['parts'][0]['text'] ?? '';
+
+            if (trim($text) === '') {
+                return ['success' => false, 'error' => 'Respons AI kosong.', 'text' => ''];
+            }
+
+            return ['success' => true, 'error' => null, 'text' => $text];
+        } catch (\Throwable $e) {
+            Log::warning('Gemini API exception: ' . $e->getMessage());
+            return ['success' => false, 'error' => 'Koneksi ke Gemini AI gagal: ' . $e->getMessage(), 'text' => ''];
+        }
+    }
+
+    /**
+     * Extract JSON payload even if wrapped in markdown code fences.
+     */
+    protected static function decodeJsonPayload(string $rawText): array
+    {
+        $cleaned = trim($rawText);
+        if (preg_match('/```(?:json)?\s*([\s\S]*?)```/i', $cleaned, $m)) {
+            $cleaned = trim($m[1]);
+        }
+
+        $decoded = json_decode($cleaned, true);
+        if (is_array($decoded)) {
+            return $decoded;
+        }
+
+        // Attempt substring from first { to last }
+        $firstBrace = strpos($cleaned, '{');
+        $lastBrace = strrpos($cleaned, '}');
+        if ($firstBrace !== false && $lastBrace !== false && $lastBrace > $firstBrace) {
+            $sub = substr($cleaned, $firstBrace, $lastBrace - $firstBrace + 1);
+            $decoded = json_decode($sub, true);
+            if (is_array($decoded)) {
+                return $decoded;
+            }
+        }
+
+        return [];
+    }
+}

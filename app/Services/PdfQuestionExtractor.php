@@ -12,21 +12,31 @@ class PdfQuestionExtractor
         // 1. Extract diagrams & images
         $diagrams = self::extractDiagrams($pdfPath);
 
-        // 2. Extract multi-column text cleanly via pdftotext
+        // 2. Extract structured page text via pdftotext (-bbox-layout) with 1-col / 2-col auto-detection
         $pagesText = self::extractPagesText($pdfPath);
+        $combinedRawText = trim(implode("\n", array_column($pagesText, 'combined')));
 
         // 3. Parse questions from structured page texts
         $parsedQuestions = self::parseQuestionsFromPages($pagesText, $packageId, $diagrams);
 
-        // Fallback to flat text if no questions found with bbox
-        if (empty($parsedQuestions)) {
+        // 4. Fallback to flat text (pdftotext + Smalot\PdfParser) if no questions found
+        if (empty($parsedQuestions) || mb_strlen($combinedRawText) < 50) {
             $flatText = self::extractFlatText($pdfPath);
-            $parsedQuestions = self::parseQuestionsFromFlatText($flatText, $packageId, $diagrams);
+            if (mb_strlen(trim($flatText)) > mb_strlen($combinedRawText)) {
+                $combinedRawText = trim($flatText);
+            }
+            if (empty($parsedQuestions) && trim($flatText) !== '') {
+                $parsedQuestions = self::parseQuestionsFromFlatText($flatText, $packageId, $diagrams);
+            }
         }
+
+        $isScannedLikely = mb_strlen(preg_replace('/\s+/', '', $combinedRawText)) < 80;
 
         return [
             'questions' => $parsedQuestions,
             'images' => $diagrams,
+            'raw_text' => $combinedRawText,
+            'is_scanned_likely' => $isScannedLikely,
         ];
     }
 
@@ -44,12 +54,12 @@ class PdfQuestionExtractor
         @mkdir($tmpDir, 0777, true);
 
         // Run pdfimages -png to extract images
-        $cmd = 'pdfimages -png ' . escapeshellarg($pdfPath) . ' ' . escapeshellarg($tmpDir . '/img');
-        shell_exec($cmd);
+        $cmd = 'pdfimages -png ' . escapeshellarg($pdfPath) . ' ' . escapeshellarg($tmpDir . '/img') . ' 2>/dev/null';
+        @shell_exec($cmd);
 
         // Query pdfimages -list to map image index to page number
-        $listCmd = 'pdfimages -list ' . escapeshellarg($pdfPath);
-        $listOutput = shell_exec($listCmd) ?: '';
+        $listCmd = 'pdfimages -list ' . escapeshellarg($pdfPath) . ' 2>/dev/null';
+        $listOutput = @shell_exec($listCmd) ?: '';
         $imagePages = self::parsePdfImagesList($listOutput);
 
         $files = @scandir($tmpDir) ?: [];
@@ -171,8 +181,8 @@ class PdfQuestionExtractor
      */
     protected static function extractPagesText(string $pdfPath): array
     {
-        $cmd = 'pdftotext -bbox-layout ' . escapeshellarg($pdfPath) . ' -';
-        $xml = shell_exec($cmd);
+        $cmd = 'pdftotext -bbox-layout ' . escapeshellarg($pdfPath) . ' - 2>/dev/null';
+        $xml = @shell_exec($cmd);
 
         if (!$xml || stripos($xml, '<page') === false) {
             return [];
@@ -197,17 +207,15 @@ class PdfQuestionExtractor
             $width = (float) ($page['width'] ?? 595.32);
             $mid = $width / 2.0;
 
-            $left = [];
-            $right = [];
+            $blocks = [];
+            $strictLeftCount = 0;
+            $strictRightCount = 0;
+            $spanningCount = 0;
 
             foreach ($page->xpath('.//block') as $block) {
                 $yMin = (float) $block['yMin'];
+                $xMin = (float) $block['xMin'];
                 $xMax = (float) $block['xMax'];
-
-                // Skip header banner (top logo and bimbel address)
-                if ($yMin < 105) {
-                    continue;
-                }
 
                 $lines = [];
                 foreach ($block->xpath('.//line') as $line) {
@@ -224,27 +232,61 @@ class PdfQuestionExtractor
                 }
 
                 $blockText = implode("\n", $lines);
-                if (trim($blockText) === '') {
+                $trimmedBlock = trim($blockText);
+                if ($trimmedBlock === '') {
                     continue;
                 }
 
-                if ($xMax <= $mid + 25) {
-                    $left[] = ['y' => $yMin, 'text' => $blockText];
+                // Skip standalone page number / recurring tiny top banner
+                if ($yMin < 48 && preg_match('/^(?:halaman\s*\d+|-\s*\d+\s*-|\d+\s*\/\s*\d+|\d+)$/i', $trimmedBlock)) {
+                    continue;
+                }
+
+                $blocks[] = [
+                    'y' => $yMin,
+                    'xMin' => $xMin,
+                    'xMax' => $xMax,
+                    'text' => $blockText,
+                ];
+
+                if ($xMax <= $mid + 12) {
+                    $strictLeftCount++;
+                } elseif ($xMin >= $mid - 12) {
+                    $strictRightCount++;
                 } else {
-                    $right[] = ['y' => $yMin, 'text' => $blockText];
+                    $spanningCount++;
                 }
             }
 
-            usort($left, fn($a, $b) => $a['y'] <=> $b['y']);
-            usort($right, fn($a, $b) => $a['y'] <=> $b['y']);
+            $isTwoColumn = ($strictLeftCount >= 2 && $strictRightCount >= 2 && $spanningCount <= 2);
 
-            $colLeftText = implode("\n", array_column($left, 'text'));
-            $colRightText = implode("\n", array_column($right, 'text'));
+            if ($isTwoColumn) {
+                $left = array_values(array_filter($blocks, fn($b) => $b['xMax'] <= $mid + 25));
+                $right = array_values(array_filter($blocks, fn($b) => $b['xMax'] > $mid + 25));
+
+                usort($left, fn($a, $b) => $a['y'] <=> $b['y']);
+                usort($right, fn($a, $b) => $a['y'] <=> $b['y']);
+
+                $colLeftText = implode("\n", array_column($left, 'text'));
+                $colRightText = implode("\n", array_column($right, 'text'));
+                $combined = trim($colLeftText . "\n" . $colRightText);
+            } else {
+                // Single column: preserve natural top-to-bottom reading order
+                usort($blocks, function ($a, $b) {
+                    if (abs($a['y'] - $b['y']) < 4.0) {
+                        return $a['xMin'] <=> $b['xMin'];
+                    }
+                    return $a['y'] <=> $b['y'];
+                });
+                $colLeftText = implode("\n", array_column($blocks, 'text'));
+                $colRightText = '';
+                $combined = trim($colLeftText);
+            }
 
             $pages[$pageNum] = [
                 'left' => self::normalizeMathUnicode($colLeftText),
                 'right' => self::normalizeMathUnicode($colRightText),
-                'combined' => self::normalizeMathUnicode($colLeftText . "\n" . $colRightText),
+                'combined' => self::normalizeMathUnicode($combined),
             ];
         }
 
@@ -252,17 +294,33 @@ class PdfQuestionExtractor
     }
 
     /**
-     * Fallback flat text extraction using pdftotext.
+     * Fallback flat text extraction using pdftotext and Smalot\PdfParser.
      */
     protected static function extractFlatText(string $pdfPath): string
     {
-        $outPath = tempnam(sys_get_temp_dir(), 'pdf_txt_');
-        shell_exec('pdftotext -enc UTF-8 ' . escapeshellarg($pdfPath) . ' ' . escapeshellarg($outPath));
         $text = '';
-        if (file_exists($outPath)) {
-            $text = file_get_contents($outPath);
-            @unlink($outPath);
+
+        // 1. Try pdftotext binary
+        $outPath = tempnam(sys_get_temp_dir(), 'pdf_txt_');
+        if ($outPath) {
+            @shell_exec('pdftotext -enc UTF-8 ' . escapeshellarg($pdfPath) . ' ' . escapeshellarg($outPath) . ' 2>/dev/null');
+            if (file_exists($outPath)) {
+                $text = (string) @file_get_contents($outPath);
+                @unlink($outPath);
+            }
         }
+
+        // 2. Fallback to Smalot\PdfParser PHP library (works even if poppler/pdftotext fails or is unavailable)
+        if (trim($text) === '' && class_exists(\Smalot\PdfParser\Parser::class)) {
+            try {
+                $parser = new \Smalot\PdfParser\Parser();
+                $pdf = $parser->parseFile($pdfPath);
+                $text = (string) $pdf->getText();
+            } catch (\Throwable $e) {
+                $text = '';
+            }
+        }
+
         return self::normalizeMathUnicode($text);
     }
 
@@ -369,16 +427,24 @@ class PdfQuestionExtractor
     }
 
     /**
-     * Core line-by-line stream parser that accurately handles Questions, Options, Keys, and Pembahasan.
-     * Enforces strictly consecutive numbering (1, 2, 3...) to eliminate false positives.
+     * Core line-by-line stream parser that accurately handles Questions, Options, Keys, Pembahasan,
+     * inline multi-options (A. ... B. ...), flexible question prefixes, and trailing Answer Key tables.
      */
     protected static function parseQuestionsStream(string $text, string $packageId): array
     {
+        // Split inline multiple-choice options on the same line (e.g. "A. 10   B. 20   C. 30")
+        $text = preg_replace('/(?<=[^\n])\s{2,}([B-Eb-e][\.\)]\s+)/', "\n$1", $text);
+        $text = preg_replace('/^([Aa][\.\)]\s+[^\n]+?)\s+([B-Eb-e][\.\)]\s+)/m', "$1\n$2", $text);
+        // Repeat once to catch C. D. E. on the newly split line
+        $text = preg_replace('/^([B-Db-d][\.\)]\s+[^\n]+?)\s+([C-Ec-e][\.\)]\s+)/m', "$1\n$2", $text);
+
         $lines = preg_split('/\r?\n/', $text);
         $questions = [];
 
         $currentQ = null;
         $currentSection = 'text';
+        $inAnswerKeySection = false;
+        $trailingKeys = [];
 
         foreach ($lines as $line) {
             $trimmed = trim($line);
@@ -386,26 +452,61 @@ class PdfQuestionExtractor
                 continue;
             }
 
-            // Skip common recurring header lines
-            if (preg_match('/^(?:BIMBINGAN BELAJAR CEMERLANG|Sraten, BelangWetan|WhatsApp\s*:|SOAL TKA SMA|MATEMATIKA)/i', $trimmed)) {
+            // Skip common recurring header / page number lines
+            if (preg_match('/^(?:BIMBINGAN BELAJAR CEMERLANG|Sraten, BelangWetan|WhatsApp\s*:|Halaman\s*\d+|-\s*\d+\s*-|\d+\s*\/\s*\d+)$/i', $trimmed)) {
                 continue;
             }
 
-            // 1. Detect Question start: "1. ", "1) ", "Soal 1: "
-            if (preg_match('/^(?:Soal\s*)?(\d+)[\.\)]\s*(.*)$/i', $trimmed, $m)) {
-                $num = (int) $m[1];
-                $expectedNext = $currentQ ? ($currentQ['number'] + 1) : 1;
+            // Detect trailing "KUNCI JAWABAN" standalone section at the bottom of the PDF
+            if (!empty($questions) && preg_match('/^(?:KUNCI\s+JAWABAN(?:\s+DAN\s+PEMBAHASAN)?|PEMBAHASAN\s+SOAL|ANSWER\s+KEY)\s*:?$/i', $trimmed)) {
+                if ($currentQ && !empty($currentQ['text'])) {
+                    $questions[] = self::finalizeQuestion($currentQ, $packageId);
+                    $currentQ = null;
+                }
+                $inAnswerKeySection = true;
+                continue;
+            }
 
-                // Enforce consecutive sequential ordering (1, 2, 3...)
-                // This eliminates false positives like "(1) b = a + 1", "2020.", "6. o Jika r = 6", etc.
-                if ($num === $expectedNext) {
+            if ($inAnswerKeySection) {
+                // Parse entries like "1. B", "1) A", "No. 1: C", "1. B (Pembahasan...)"
+                if (preg_match('/^(?:No\.?\s*|Soal\s*)?(\d+)[\.\)\:\s]+([A-Ea-e]|Benar|Salah)\b(.*)$/i', $trimmed, $ak)) {
+                    $qNum = (int) $ak[1];
+                    $val = strlen($ak[2]) === 1 ? strtoupper($ak[2]) : ucfirst(strtolower($ak[2]));
+                    $trailingKeys[$qNum] = [
+                        'answer' => $val,
+                        'explanation' => trim($ak[3], " .:-"),
+                    ];
+                } elseif (preg_match_all('/(\d+)[\.\)\:\s]+([A-Ea-e])\b/i', $trimmed, $allMatches, PREG_SET_ORDER)) {
+                    foreach ($allMatches as $ak) {
+                        $trailingKeys[(int) $ak[1]] = [
+                            'answer' => strtoupper($ak[2]),
+                            'explanation' => '',
+                        ];
+                    }
+                }
+                continue;
+            }
+
+            // 1. Detect Question start: "1. ", "1) ", "No. 1. ", "Soal 1: ", "Soal No. 1 "
+            if (preg_match('/^(?:(?:Soal(?:\s+No\.?)?|No\.?)\s*)?(\d+)[\.\)\:]\s*(.+)$/i', $trimmed, $m)) {
+                $num = (int) $m[1];
+                $restText = trim($m[2]);
+                $lastNum = $currentQ ? $currentQ['number'] : 0;
+                $expectedNext = $currentQ ? ($lastNum + 1) : 1;
+
+                // Accept consecutive number, OR first question up to #50, OR monotonic jump <= 5 when current question already has options/content
+                $isFirstQuestion = ($currentQ === null && empty($questions) && $num >= 1 && $num <= 50);
+                $isConsecutive = ($currentQ !== null && $num === $expectedNext);
+                $isSmallJump = ($currentQ !== null && $num > $lastNum && $num <= $lastNum + 5 && (!empty($currentQ['options']) || $currentSection === 'answer' || $currentSection === 'explanation'));
+
+                if (($isFirstQuestion || $isConsecutive || $isSmallJump) && $num <= 250) {
                     if ($currentQ && !empty($currentQ['text'])) {
                         $questions[] = self::finalizeQuestion($currentQ, $packageId);
                     }
 
                     $currentQ = [
                         'number' => $num,
-                        'text' => trim($m[2]),
+                        'text' => $restText,
                         'options' => [],
                         'correct_answer' => 'A',
                         'explanation' => '',
@@ -419,7 +520,7 @@ class PdfQuestionExtractor
 
             if (!$currentQ) {
                 // Check if this is an orphaned Pembahasan belonging to the previous question
-                if (!empty($questions) && preg_match('/^(?:Pembahasan|Penjelasan)[\s\:\=]+(.*)$/i', $trimmed, $expMatch)) {
+                if (!empty($questions) && preg_match('/^(?:Pembahasan|Penjelasan|Penyelesaian|Solusi)[\s\:\=]+(.*)$/i', $trimmed, $expMatch)) {
                     $lastIdx = count($questions) - 1;
                     $questions[$lastIdx]['explanation'] = trim($questions[$lastIdx]['explanation'] . ' ' . $expMatch[1]);
                     $currentSection = 'last_explanation';
@@ -430,8 +531,8 @@ class PdfQuestionExtractor
                 continue;
             }
 
-            // 2. Detect Options: A. / B. / C. / D. / E.
-            if (preg_match('/^([A-Ea-e])[\.\)]\s*(.*)$/', $trimmed, $optMatch)) {
+            // 2. Detect Options: A. / A) / (A) / a.
+            if (preg_match('/^\(?([A-Ea-e])[\.\)]\s*(.*)$/', $trimmed, $optMatch)) {
                 $letter = strtoupper($optMatch[1]);
                 $currentQ['options'][$letter] = trim($optMatch[2]);
                 $currentSection = 'option_' . $letter;
@@ -443,12 +544,16 @@ class PdfQuestionExtractor
                 $currentQ['type'] = 'tf';
             }
 
-            // 4. Detect Kunci Jawaban: "Jawaban: B. (2, -4)", "Jawaban: A(4, -6)", "Kunci: B", "Jawaban: ADHE"
-            if (preg_match('/^(?:Kunci|Jawaban|Kunci Jawaban)[\s\:\=]+(.*)$/i', $trimmed, $keyMatch)) {
+            // 4. Detect Kunci Jawaban: "Jawaban: B. (2, -4)", "Jawaban: A(4, -6)", "Kunci: B", "Jawab: C"
+            if (preg_match('/^(?:Kunci|Jawaban|Kunci Jawaban|Jawab)[\s\:\=]+(.*)$/i', $trimmed, $keyMatch)) {
                 $rawK = trim($keyMatch[1]);
-                // Check if it starts with letter option: "B. (2, -4)" -> "B", "A(4, -6)" -> "A"
-                if (preg_match('/^([A-Ea-e])(?:[\.\(\s]|$)/', $rawK, $letterMatch)) {
-                    $currentQ['correct_answer'] = strtoupper($letterMatch[1]);
+                if (preg_match('/^([A-Ea-e])(?:[\.\(\s\,]|$)/', $rawK, $letterMatch)) {
+                    if (stripos($rawK, ',') !== false && preg_match('/^[A-Ea-e](\s*,\s*[A-Ea-e])+$/i', $rawK)) {
+                        $currentQ['type'] = 'mcma';
+                        $currentQ['correct_answer'] = array_map('trim', explode(',', strtoupper($rawK)));
+                    } else {
+                        $currentQ['correct_answer'] = strtoupper($letterMatch[1]);
+                    }
                 } elseif (preg_match('/^(Benar|Salah)/i', $rawK, $tfMatch)) {
                     $currentQ['type'] = 'tf';
                     $currentQ['correct_answer'] = ucfirst(strtolower($tfMatch[1]));
@@ -462,8 +567,8 @@ class PdfQuestionExtractor
                 continue;
             }
 
-            // 5. Detect Pembahasan: "Pembahasan: Koordinat ujung-ujung..."
-            if (preg_match('/^(?:Pembahasan|Penjelasan)[\s\:\=]+(.*)$/i', $trimmed, $expMatch)) {
+            // 5. Detect Pembahasan / Penyelesaian / Solusi
+            if (preg_match('/^(?:Pembahasan|Penjelasan|Penyelesaian|Solusi)[\s\:\=]+(.*)$/i', $trimmed, $expMatch)) {
                 $currentQ['explanation'] = trim($expMatch[1]);
                 $currentSection = 'explanation';
                 continue;
@@ -482,6 +587,20 @@ class PdfQuestionExtractor
 
         if ($currentQ && !empty($currentQ['text'])) {
             $questions[] = self::finalizeQuestion($currentQ, $packageId);
+        }
+
+        // Map any trailing Answer Key section back onto extracted questions
+        if (!empty($trailingKeys)) {
+            foreach ($questions as &$q) {
+                $qNum = $q['number'] ?? null;
+                if ($qNum !== null && isset($trailingKeys[$qNum])) {
+                    $q['correct_answer'] = $trailingKeys[$qNum]['answer'];
+                    if (!empty($trailingKeys[$qNum]['explanation']) && $q['explanation'] === 'Pembahasan hasil ekstraksi berkas PDF.') {
+                        $q['explanation'] = $trailingKeys[$qNum]['explanation'];
+                    }
+                }
+            }
+            unset($q);
         }
 
         return $questions;
@@ -547,7 +666,7 @@ class PdfQuestionExtractor
         $mathItalicLower = [
             '𝑎'=>'a', '𝑏'=>'b', '𝑐'=>'c', '𝑑'=>'d', '𝑒'=>'e', '𝑓'=>'f', '𝑔'=>'g', 'ℎ'=>'h',
             '𝑖'=>'i', '𝑗'=>'j', '𝑘'=>'k', '𝑙'=>'l', '𝑚'=>'m', '𝑛'=>'n', '𝑜'=>'o', '𝑝'=>'p',
-            '𝑗'=>'q', '𝑟'=>'r', '𝑠'=>'s', '𝑡'=>'t', '𝑢'=>'u', '𝑣'=>'v', '𝑤'=>'w', '𝑥'=>'x',
+            '𝑞'=>'q', '𝑟'=>'r', '𝑠'=>'s', '𝑡'=>'t', '𝑢'=>'u', '𝑣'=>'v', '𝑤'=>'w', '𝑥'=>'x',
             '𝑦'=>'y', '𝑧'=>'z'
         ];
 

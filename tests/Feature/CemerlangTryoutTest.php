@@ -1017,6 +1017,101 @@ class CemerlangTryoutTest extends TestCase
         $result->assertSee('Benar (+');
         $result->assertSee('Poin IRT)');
     }
+
+    public function test_pdf_parser_handles_inline_options_flexible_prefixes_and_trailing_keys()
+    {
+        $rawText = "1. Berapakah hasil 12 x 2?\n"
+            . "A. 12   B. 24   C. 36   D. 48\n"
+            . "No. 2. Ibu kota Provinsi Jawa Tengah adalah...\n"
+            . "a. Solo   b. Semarang   c. Yogyakarta   d. Malang\n"
+            . "KUNCI JAWABAN\n"
+            . "1. B\n"
+            . "2. B\n";
+
+        $refMethod = new \ReflectionMethod(\App\Services\PdfQuestionExtractor::class, 'parseQuestionsStream');
+        $refMethod->setAccessible(true);
+        $parsed = $refMethod->invoke(null, $rawText, 'pkg_utbk_2026');
+
+        $this->assertCount(2, $parsed);
+        $this->assertEquals('Berapakah hasil 12 x 2?', $parsed[0]['text']);
+        $this->assertEquals('24', $parsed[0]['options']['B']);
+        $this->assertEquals('48', $parsed[0]['options']['D']);
+        $this->assertEquals('B', $parsed[0]['correct_answer']);
+
+        $this->assertEquals('Ibu kota Provinsi Jawa Tengah adalah...', $parsed[1]['text']);
+        $this->assertEquals('Semarang', $parsed[1]['options']['B']);
+        $this->assertEquals('B', $parsed[1]['correct_answer']);
+    }
+
+    public function test_admin_can_configure_gemini_ai_key_and_parse_scanned_pdf_with_ai()
+    {
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+
+        // 1. Save Gemini API Key
+        $res = $this->withSession($adminSession)->post('/admin/ai-settings', [
+            'gemini_api_key' => 'AIzaTestMockKey12345',
+        ]);
+        $res->assertSessionHas('success');
+        $this->assertTrue(\App\Services\AiQuestionService::hasApiKey());
+
+        // 2. Fake Gemini API response for an image/scanned PDF with zero text layer
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::response([
+                'candidates' => [
+                    [
+                        'content' => [
+                            'parts' => [
+                                [
+                                    'text' => json_encode([
+                                        'questions' => [
+                                            [
+                                                'number' => 1,
+                                                'type' => 'pg',
+                                                'text' => 'Hasil integral dari 2x dx adalah...',
+                                                'options' => [
+                                                    'A' => 'x + C',
+                                                    'B' => 'x^2 + C',
+                                                    'C' => '2x^2 + C',
+                                                    'D' => '2 + C',
+                                                ],
+                                                'correct_answer' => 'B',
+                                                'explanation' => 'Integral x^n dx = x^(n+1)/(n+1), maka ∫ 2x dx = x^2 + C.',
+                                            ],
+                                        ],
+                                    ]),
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        // Minimal dummy PDF header (no extractable text)
+        $pdfPath = tempnam(sys_get_temp_dir(), 'scan_pdf_') . '.pdf';
+        file_put_contents($pdfPath, "%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF");
+
+        $uploadedPdf = new \Illuminate\Http\UploadedFile(
+            $pdfPath,
+            'soal_scan.pdf',
+            'application/pdf',
+            null,
+            true
+        );
+
+        $parseRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/pdf/parse', [
+            'pdf_file' => $uploadedPdf,
+            'use_ai_pdf' => '1',
+            'ai_refine' => '1',
+        ]);
+
+        $parseRes->assertStatus(200);
+        $parseRes->assertSee('PDF via AI Gemini');
+        $parseRes->assertSee('Hasil integral dari 2x dx adalah...');
+        $parseRes->assertSee('x^2 + C');
+
+        @unlink($pdfPath);
+    }
 }
 
 

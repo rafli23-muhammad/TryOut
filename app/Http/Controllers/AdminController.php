@@ -11,6 +11,7 @@ use PhpOffice\PhpSpreadsheet\IOFactory;
 use Smalot\PdfParser\Parser as PdfParser;
 use App\Services\PdfQuestionExtractor;
 use App\Services\DocxQuestionExtractor;
+use App\Services\AiQuestionService;
 
 class AdminController extends Controller
 {
@@ -557,7 +558,24 @@ class AdminController extends Controller
         ];
     }
 
-    // --- GENERATE SOAL DARI PDF ---
+    // --- GENERATE SOAL DARI PDF & PENGATURAN AI ---
+    public function saveAiSettings(Request $request)
+    {
+        if ($redirect = $this->checkAdminAuth()) return $redirect;
+
+        $request->validate([
+            'gemini_api_key' => 'nullable|string|max:255',
+        ]);
+
+        AiQuestionService::saveApiKey($request->input('gemini_api_key'));
+
+        $msg = trim((string) $request->input('gemini_api_key')) !== ''
+            ? 'Gemini API Key berhasil disimpan! AI siap membaca file PDF scan, rumus, dan teks.'
+            : 'Gemini API Key dihapus. Sistem kembali menggunakan mode parser lokal.';
+
+        return back()->with('success', $msg);
+    }
+
     public function showPdfGenerator($packageId)
     {
         if ($redirect = $this->checkAdminAuth()) return $redirect;
@@ -574,35 +592,82 @@ class AdminController extends Controller
         if ($redirect = $this->checkAdminAuth()) return $redirect;
 
         $request->validate([
-            'pdf_file' => 'required|file|mimes:pdf',
+            'pdf_file' => 'required|file|mimes:pdf|max:25600',
         ]);
 
         $file = $request->file('pdf_file');
         $pdfPath = $file->getRealPath();
 
+        $data = TryoutDataStore::read();
+        $package = collect($data['packages'] ?? [])->firstWhere('id', $packageId);
+
+        // 1. Run local structured extraction first (handles 1-col, 2-col, inline options, images)
         $extraction = PdfQuestionExtractor::extract($pdfPath, $packageId);
         $parsedQuestions = $extraction['questions'] ?? [];
         $extractedImages = $extraction['images'] ?? [];
+        $rawText = (string) ($extraction['raw_text'] ?? '');
+        $isScannedLikely = (bool) ($extraction['is_scanned_likely'] ?? false);
+
+        $usedAiPdf = false;
+        $aiError = null;
+
+        // 2. Use Gemini AI Multimodal when configured (especially crucial for scanned/complex PDFs or when requested)
+        $shouldUseAi = AiQuestionService::hasApiKey()
+            && ($request->boolean('use_ai_pdf', true) || empty($parsedQuestions) || $isScannedLikely);
+
+        if ($shouldUseAi) {
+            $aiResult = AiQuestionService::extractQuestionsFromPdfWithAi($pdfPath, $rawText, $package['title'] ?? '');
+            if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
+                $parsedQuestions = $aiResult['questions'];
+                $usedAiPdf = true;
+
+                // Preserve diagram auto-mapping if any question mentions an illustration
+                $assignedUrls = [];
+                foreach ($parsedQuestions as &$pq) {
+                    if (empty($pq['image']) && preg_match('/(?:gambar|grafik|diagram|ilustrasi)/i', $pq['text'] ?? '')) {
+                        foreach ($extractedImages as $img) {
+                            if (!in_array($img['url'], $assignedUrls, true)) {
+                                $pq['image'] = $img['url'];
+                                $assignedUrls[] = $img['url'];
+                                break;
+                            }
+                        }
+                    }
+                }
+                unset($pq);
+            } else {
+                $aiError = $aiResult['error'] ?? null;
+            }
+        }
 
         if (empty($parsedQuestions)) {
-            return back()->with('error', 'Sistem tidak menemukan pola nomor soal (1., 2., dst) di dalam PDF ini. Pastikan berkas PDF memuat teks soal dan penomoran standar.');
-        }
-
-        if ($request->boolean('ai_refine', true)) {
-            foreach ($parsedQuestions as &$q) {
-                $q = PdfQuestionExtractor::aiRefineQuestion($q);
+            if ($aiError) {
+                return back()->with('error', 'Gagal membaca soal dari PDF (' . $aiError . '). Pastikan file PDF jelas atau coba format Word (.docx).');
             }
-            unset($q);
+            if ($isScannedLikely) {
+                return back()->with('error', 'Berkas PDF ini berupa scan gambar (tanpa lapisan teks), sehingga pembacaan lokal tidak bisa mengekstrak teksnya. Silakan isi Gemini API Key di Pengaturan AI agar AI dapat membaca soal dari scan/gambar PDF secara otomatis.');
+            }
+            return back()->with('error', 'Sistem tidak menemukan pola soal yang terbaca di dalam PDF ini. Pastikan soal bernomor (1., 2., dst) atau aktifkan Gemini API Key pada Pengaturan AI untuk pembacaan format bebas otomatis.');
         }
 
-        $data = TryoutDataStore::read();
-        $package = collect($data['packages'] ?? [])->firstWhere('id', $packageId);
+        // 3. Apply AI/Math Refiner if enabled (avoid double-calling Gemini if AI already extracted cleanly)
+        if ($request->boolean('ai_refine', true)) {
+            if ($usedAiPdf) {
+                foreach ($parsedQuestions as &$q) {
+                    $q = PdfQuestionExtractor::aiRefineQuestion($q);
+                }
+                unset($q);
+            } else {
+                $refined = AiQuestionService::refineQuestionsWithAi($parsedQuestions);
+                $parsedQuestions = $refined['questions'] ?? $parsedQuestions;
+            }
+        }
 
         return view('admin.pdf_preview', [
             'package' => $package,
             'extractedQuestions' => $parsedQuestions,
             'extractedImages' => $extractedImages,
-            'sourceType' => 'PDF (.pdf)',
+            'sourceType' => $usedAiPdf ? 'PDF via AI Gemini' : 'PDF (.pdf)',
         ]);
     }
 
@@ -626,10 +691,8 @@ class AdminController extends Controller
         }
 
         if ($request->boolean('ai_refine', true)) {
-            foreach ($parsedQuestions as &$q) {
-                $q = PdfQuestionExtractor::aiRefineQuestion($q);
-            }
-            unset($q);
+            $refined = AiQuestionService::refineQuestionsWithAi($parsedQuestions);
+            $parsedQuestions = $refined['questions'] ?? $parsedQuestions;
         }
 
         $data = TryoutDataStore::read();
@@ -650,15 +713,15 @@ class AdminController extends Controller
         }
 
         $questions = $request->input('questions', []);
-        $refined = [];
-        foreach ($questions as $q) {
-            $refined[] = PdfQuestionExtractor::aiRefineQuestion($q);
-        }
+        $result = AiQuestionService::refineQuestionsWithAi($questions);
 
         return response()->json([
             'success' => true,
-            'questions' => $refined,
-            'message' => 'Berhasil merapikan simbol matematika dan struktur pembahasan menggunakan AI!',
+            'used_ai' => $result['used_ai'] ?? false,
+            'questions' => $result['questions'] ?? [],
+            'message' => !empty($result['used_ai'])
+                ? 'Berhasil merapikan rumus matematika dan melengkapi pembahasan menggunakan Gemini AI!'
+                : 'Berhasil merapikan simbol matematika dan struktur pembahasan!',
         ]);
     }
 

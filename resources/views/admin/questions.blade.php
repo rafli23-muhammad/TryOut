@@ -180,7 +180,36 @@
         </div>
 
         <!-- Pane 1: PDF -->
+        @php
+            $aiHasKey = \App\Services\AiQuestionService::hasApiKey();
+        @endphp
         <div id="tab-pane-pdf" class="import-tab-pane space-y-4">
+            <!-- Status & Pengaturan Gemini AI (Separate Form - Not Nested) -->
+            <div class="rounded-2xl border {{ $aiHasKey ? 'border-emerald-200 bg-emerald-50/70' : 'border-amber-200 bg-amber-50/70' }} p-3.5 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <span class="w-2.5 h-2.5 rounded-full {{ $aiHasKey ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500' }}"></span>
+                        <span class="font-extrabold {{ $aiHasKey ? 'text-emerald-900' : 'text-amber-950' }}">
+                            {{ $aiHasKey ? 'Gemini AI Aktif (Bisa Baca PDF Scan & Format Bebas)' : 'Mode Parser Lokal (Isi API Key Gemini untuk Baca PDF Scan/Rumit)' }}
+                        </span>
+                    </div>
+                    <button type="button" onclick="document.getElementById('ai-key-box-modal').classList.toggle('hidden')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-[11px] font-bold text-[#1F366A] shrink-0">
+                        <i class="fa-solid fa-key mr-1 text-amber-500"></i> {{ $aiHasKey ? 'Ubah Key' : 'Atur API Key AI' }}
+                    </button>
+                </div>
+
+                <form id="ai-key-box-modal" method="POST" action="{{ url('/admin/ai-settings') }}" class="hidden mt-3 pt-3 border-t border-slate-200/70 space-y-2">
+                    @csrf
+                    <label class="block text-[11px] font-bold text-slate-700">Gemini API Key (dari Google AI Studio — gratis):</label>
+                    <div class="flex items-center gap-2">
+                        <input type="password" name="gemini_api_key" placeholder="{{ $aiHasKey ? '•••••••••••••••• (kosongkan lalu simpan untuk hapus)' : 'Tempel Gemini API Key (AIza...)' }}" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#FFBE2A]">
+                        <button type="submit" class="px-3.5 py-2 rounded-xl bg-[#1F366A] hover:bg-[#132347] text-white text-xs font-black shrink-0">
+                            Simpan Key
+                        </button>
+                    </div>
+                </form>
+            </div>
+
             <form method="POST" action="{{ url('/admin/packages/' . $package['id'] . '/pdf/parse') }}" enctype="multipart/form-data" class="space-y-4">
                 @csrf
                 <div class="bg-rose-50/70 p-4 rounded-2xl border border-rose-200/80 text-xs text-rose-900 leading-relaxed">
@@ -188,9 +217,9 @@
                         <i class="fa-solid fa-circle-info mr-1.5 text-rose-600"></i> Ekstraksi Cerdas Dokumen PDF:
                     </b>
                     <ul class="list-disc list-inside space-y-0.5 text-rose-800 text-[11px]">
-                        <li>Mendeteksi nomor urut soal (1., 2., dst) dan opsi pilihan (A, B, C, D, E).</li>
+                        <li>Mendukung layout 1 kolom &amp; 2 kolom, opsi sebaris (A. ... B. ...), maupun kunci jawaban di akhir PDF.</li>
                         <li>Mengekstrak gambar ilustrasi / diagram geometri langsung dari PDF.</li>
-                        <li>Menyelaraskan font miring rumus matematika menjadi teks standar.</li>
+                        <li>Dengan <b>Gemini AI Key</b> aktif, AI juga bisa membaca PDF hasil scan/foto dan rumus rumit.</li>
                     </ul>
                 </div>
 
@@ -198,6 +227,8 @@
                     <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1.5">Pilih Berkas PDF Soal</label>
                     <input type="file" name="pdf_file" required accept=".pdf" class="w-full text-xs text-slate-600 file:mr-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-rose-600 file:text-white hover:file:bg-rose-700 border border-slate-300 rounded-xl p-1.5">
                 </div>
+
+                <input type="hidden" name="use_ai_pdf" value="{{ $aiHasKey ? '1' : '0' }}">
 
                 <!-- AI Refine Checkbox -->
                 <label class="flex items-start space-x-3 p-3.5 rounded-2xl bg-purple-50/90 border border-purple-200 cursor-pointer hover:bg-purple-100/70 transition">
@@ -215,7 +246,7 @@
                         Batal
                     </button>
                     <button type="submit" class="px-6 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-700 hover:to-rose-800 text-white text-xs font-black shadow flex items-center">
-                        <i class="fa-solid fa-file-pdf mr-1.5"></i> Parse & Generate dari PDF
+                        <i class="fa-solid fa-file-pdf mr-1.5"></i> Parse &amp; Generate dari PDF
                     </button>
                 </div>
             </form>

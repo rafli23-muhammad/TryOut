@@ -77,12 +77,13 @@ Route::prefix('admin')->group(function () {
     Route::get('/questions/template/csv', [AdminController::class, 'downloadTemplateCsv']);
     Route::post('/packages/{packageId}/import-excel', [AdminController::class, 'importExcel']);
 
-    // PDF & Word Question Generator
+    // PDF & Word Question Generator + AI Settings
     Route::get('/packages/{packageId}/pdf', [AdminController::class, 'showPdfGenerator']);
     Route::post('/packages/{packageId}/pdf/parse', [AdminController::class, 'parsePdf']);
     Route::post('/packages/{packageId}/pdf/save', [AdminController::class, 'savePdfQuestions']);
     Route::post('/packages/{packageId}/pdf/ai-refine', [AdminController::class, 'aiRefinePdfQuestions']);
     Route::post('/packages/{packageId}/word/parse', [AdminController::class, 'parseWord']);
+    Route::post('/ai-settings', [AdminController::class, 'saveAiSettings']);
 
     // Payment Verification & Settings
     Route::get('/orders', [AdminController::class, 'orders']);
