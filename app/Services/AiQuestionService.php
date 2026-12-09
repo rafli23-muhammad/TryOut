@@ -20,7 +20,7 @@ class AiQuestionService
             return $stored;
         }
 
-        $envKey = trim((string) (env('GEMINI_API_KEY') ?? config('services.gemini.key', '')));
+        $envKey = trim((string) (config('services.gemini.key') ?: env('GEMINI_API_KEY', '')));
         return $envKey !== '' ? $envKey : null;
     }
 
