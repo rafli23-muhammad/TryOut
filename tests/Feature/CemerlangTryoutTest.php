@@ -2034,6 +2034,126 @@ class CemerlangTryoutTest extends TestCase
         $this->assertEquals(['Baris satu', 'Baris tiga'], $sparseQ['statements']);
         $this->assertEquals(['0' => 'Salah', '1' => 'Benar'], $sparseQ['correct_answer']);
     }
+
+    public function test_smart_ai_skips_unnecessary_calls_and_filters_non_question_noise(): void
+    {
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestSmartSkipKey');
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+
+        // 1. Clean Word (.docx) & clean CSV -> ZERO Gemini HTTP calls
+        \Illuminate\Support\Facades\Http::fake();
+
+        $docxPath = tempnam(sys_get_temp_dir(), 'clean_docx_') . '.docx';
+        $zip = new \ZipArchive();
+        $zip->open($docxPath, \ZipArchive::CREATE);
+        $zip->addFromString('word/document.xml', '<?xml version="1.0" encoding="UTF-8"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:body>
+                    <w:p><w:r><w:t>1. Ibu kota Provinsi Jawa Tengah adalah?</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>A. Bandung</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>B. Semarang</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>C. Surabaya</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>Kunci: B</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>Pembahasan: Ibu kota Provinsi Jawa Tengah secara administratif berada di Kota Semarang.</w:t></w:r></w:p>
+                </w:body>
+            </w:document>');
+        $zip->close();
+
+        $cleanWordFile = new \Illuminate\Http\UploadedFile($docxPath, 'clean_soal.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', null, true);
+        $wordRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/word/parse', [
+            'word_file' => $cleanWordFile,
+            'ai_refine' => '1',
+        ]);
+        $wordRes->assertStatus(200);
+        $wordRes->assertSee('Word (.docx)');
+        $wordRes->assertDontSee('Word via AI Gemini');
+        @unlink($docxPath);
+
+        $csvPath = tempnam(sys_get_temp_dir(), 'cleancsv_') . '.csv';
+        file_put_contents($csvPath, "No,Tipe Soal,Pertanyaan,Opsi A,Opsi B,Opsi C,Kunci Jawaban,Pembahasan\n"
+            . "1,PG,\"Hasil dari 20 + 30 adalah?\",\"40\",\"50\",\"60\",\"B\",\"Penjumlahan dasar 20 ditambah 30 menghasilkan nilai 50.\"\n");
+        $cleanCsvFile = new \Illuminate\Http\UploadedFile($csvPath, 'clean.csv', 'text/csv', null, true);
+        $csvRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/import-excel', [
+            'excel_file' => $cleanCsvFile,
+            'ai_refine' => '1',
+        ]);
+        $csvRes->assertRedirect('/admin/packages/pkg_utbk_2026/questions');
+        @unlink($csvPath);
+
+        \Illuminate\Support\Facades\Http::assertNothingSent();
+    }
+
+    public function test_selective_ai_refinement_and_non_question_noise_filter(): void
+    {
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestSelectiveNoiseKey');
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::sequence()
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'parts' => [[
+                                'text' => json_encode([
+                                    'questions' => [[
+                                        'index' => 1,
+                                        'text' => 'Hasil 3 x 7 adalah?',
+                                        'options' => ['A' => '21', 'B' => '24'],
+                                        'explanation' => 'Perkalian 3 dikali 7 sama dengan 21.',
+                                    ]],
+                                ]),
+                            ]],
+                        ],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => [
+                            'parts' => [[
+                                'text' => json_encode([
+                                    'questions' => [
+                                        ['number' => 1, 'type' => 'pg', 'text' => 'DAFTAR ISI', 'options' => []],
+                                        ['number' => 2, 'type' => 'pg', 'text' => 'PETUNJUK UMUM PENGERJAAN SOAL', 'options' => []],
+                                        ['number' => 3, 'type' => 'pg', 'text' => 'Berapakah 5 + 5?', 'options' => ['A' => '8', 'B' => '10'], 'correct_answer' => 'B', 'explanation' => '5 + 5 = 10.'],
+                                    ],
+                                ]),
+                            ]],
+                        ],
+                    ]],
+                ], 200),
+        ]);
+
+        // Selective refinement: only question index 1 (generic explanation) goes to AI
+        $selRes = $this->withSession($adminSession)->postJson('/admin/packages/pkg_utbk_2026/pdf/ai-refine', [
+            'questions' => [
+                [
+                    'type' => 'pg',
+                    'text' => 'Ibu kota Indonesia saat ini?',
+                    'options' => ['A' => 'Jakarta', 'B' => 'Medan'],
+                    'correct_answer' => 'A',
+                    'explanation' => 'Pembahasan sudah lengkap dan jelas sekali tentang Jakarta.',
+                ],
+                [
+                    'type' => 'pg',
+                    'text' => 'Hasil 3 x 7 adalah?',
+                    'options' => ['A' => '21', 'B' => '24'],
+                    'correct_answer' => 'A',
+                    'explanation' => 'Pembahasan belum tersedia.',
+                ],
+            ],
+        ]);
+        $selRes->assertStatus(200);
+        $selJson = $selRes->json();
+        $this->assertTrue($selJson['used_ai']);
+        $this->assertEquals('Perkalian 3 dikali 7 sama dengan 21.', $selJson['questions'][1]['explanation']);
+
+        // Noise filter drops cover / TOC / instructions
+        $extRes = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi('Cover dan soal nomor 3');
+        $this->assertTrue($extRes['success']);
+        $this->assertCount(1, $extRes['questions']);
+        $this->assertEquals('Berapakah 5 + 5?', $extRes['questions'][0]['text']);
+        \Illuminate\Support\Facades\Http::assertSentCount(2);
+    }
 }
 
 

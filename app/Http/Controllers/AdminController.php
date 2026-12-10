@@ -589,7 +589,7 @@ class AdminController extends Controller
             }
 
             if (!empty($importedQuestions) && $shouldRefine && !$usedAiExtract) {
-                $refinedResult = AiQuestionService::refineQuestionsWithAi($importedQuestions);
+                $refinedResult = AiQuestionService::refineQuestionsWithAi($importedQuestions, true);
                 $refinedList = $refinedResult['questions'] ?? [];
                 foreach ($importedQuestions as $idx => &$iq) {
                     if (isset($refinedList[$idx])) {
@@ -869,9 +869,11 @@ class AdminController extends Controller
             $usedAiPdf = false;
             $aiError = null;
 
-            // 2. Use Gemini AI Multimodal when configured (especially crucial for scanned/complex PDFs or when requested)
+            // 2. Smart AI gate: use Gemini AI when local parse is missing/incomplete, document has images/scans,
+            // or raw text shows complex formulas/tables/checkboxes (skip unnecessary AI calls on clean text documents)
             $shouldUseAi = AiQuestionService::hasApiKey()
-                && ($request->boolean('use_ai_pdf', true) || empty($parsedQuestions) || $isScannedLikely);
+                && ($request->boolean('use_ai_pdf', false)
+                    || $this->shouldUseAiForParsedDocument($parsedQuestions, $rawText, $extractedImages, $isScannedLikely));
 
             if ($shouldUseAi) {
                 $aiResult = AiQuestionService::extractQuestionsFromPdfWithAi($pdfPath, $rawText, $package['title'] ?? '', $extractedImages);
@@ -898,7 +900,7 @@ class AdminController extends Controller
             return back()->with('error', 'Sistem tidak menemukan pola soal yang terbaca di dalam PDF ini. Pastikan soal bernomor (1., 2., dst) atau aktifkan Gemini API Key pada Pengaturan AI untuk pembacaan format bebas otomatis.');
         }
 
-        // 3. Apply AI/Math Refiner if enabled (avoid double-calling Gemini if AI already extracted cleanly)
+        // 3. Apply AI/Math Refiner only where needed (skip redundant Gemini calls on already-clean items)
         if ($request->boolean('ai_refine', true)) {
             if ($usedAiPdf) {
                 foreach ($parsedQuestions as &$q) {
@@ -906,7 +908,7 @@ class AdminController extends Controller
                 }
                 unset($q);
             } else {
-                $refined = AiQuestionService::refineQuestionsWithAi($parsedQuestions);
+                $refined = AiQuestionService::refineQuestionsWithAi($parsedQuestions, true);
                 $parsedQuestions = $refined['questions'] ?? $parsedQuestions;
             }
         }
@@ -953,7 +955,10 @@ class AdminController extends Controller
             $hasContent = trim($rawText) !== '' || !empty($imagePaths);
 
             $localQuestions = $parsedQuestions;
-            if (AiQuestionService::hasApiKey() && $hasContent && (empty($parsedQuestions) || !empty($imagePaths) || $request->boolean('use_ai_word', true))) {
+            $needsAiWord = $request->boolean('use_ai_word', false)
+                || $this->shouldUseAiForParsedDocument($localQuestions, $rawText, $extractedImages, false);
+
+            if (AiQuestionService::hasApiKey() && $hasContent && $needsAiWord) {
                 $aiResult = AiQuestionService::extractQuestionsFromDocumentWithAi(
                     $rawText,
                     $imagePaths,
@@ -1012,7 +1017,7 @@ class AdminController extends Controller
                 }
                 unset($q);
             } else {
-                $refined = AiQuestionService::refineQuestionsWithAi($parsedQuestions);
+                $refined = AiQuestionService::refineQuestionsWithAi($parsedQuestions, true);
                 $parsedQuestions = $refined['questions'] ?? $parsedQuestions;
             }
         }
@@ -1032,16 +1037,72 @@ class AdminController extends Controller
         }
 
         $questions = $request->input('questions', []);
-        $result = AiQuestionService::refineQuestionsWithAi($questions);
+        $result = AiQuestionService::refineQuestionsWithAi($questions, true);
 
         return response()->json([
             'success' => true,
             'used_ai' => $result['used_ai'] ?? false,
+            'skipped_unnecessary' => $result['skipped_unnecessary'] ?? false,
             'questions' => $result['questions'] ?? [],
             'message' => !empty($result['used_ai'])
                 ? 'Berhasil merapikan rumus matematika dan melengkapi pembahasan menggunakan Gemini AI!'
-                : 'Berhasil merapikan simbol matematika dan struktur pembahasan!',
+                : (!empty($result['skipped_unnecessary'])
+                    ? 'Seluruh soal dan pembahasan sudah rapi — tidak perlu generate ulang AI.'
+                    : 'Berhasil merapikan simbol matematika dan struktur pembahasan!'),
         ]);
+    }
+
+    /**
+     * Decide smartly whether Gemini AI extraction is truly needed for this PDF/Word document,
+     * avoiding redundant AI calls on clean structured text documents with zero images/broken math.
+     */
+    protected function shouldUseAiForParsedDocument(array $localQuestions, string $rawText, array $extractedImages, bool $isScannedLikely = false): bool
+    {
+        if ($isScannedLikely || empty($localQuestions) || !empty($extractedImages)) {
+            return true;
+        }
+
+        // Check for broken equation fonts, replacement glyphs, stacked fractions, or binary table cues
+        if (preg_match('/[\x{FFFD}\x{E000}-\x{F8FF}]/u', $rawText)) {
+            return true;
+        }
+
+        // Multi-line fraction bars or tabular Benar/Salah grids often parse poorly locally
+        if (preg_match('/\n\s*[─_—]{3,}\s*\n/u', $rawText)) {
+            return true;
+        }
+
+        // Check if raw text appears to contain more numbered questions than local parser found
+        if (preg_match_all('/(?:^|\n)\s*(?:Soal\s*)?(\d{1,3})[\.\)]\s+\S/mu', $rawText, $numMatches)) {
+            $rawNums = array_unique(array_map('intval', $numMatches[1] ?? []));
+            $validRawNums = array_filter($rawNums, fn($n) => $n >= 1 && $n <= 150);
+            if (!empty($validRawNums) && count($localQuestions) < count($validRawNums)) {
+                return true;
+            }
+        }
+
+        foreach ($localQuestions as $lq) {
+            $qType = $lq['type'] ?? 'pg';
+            $qText = (string) ($lq['text'] ?? '');
+            if (($qType === 'pg' || $qType === 'mcma') && count((array) ($lq['options'] ?? [])) < 2) {
+                return true;
+            }
+            if ($qType === 'tf' && preg_match('/(?:setiap\s+pernyataan|pernyataan\s+berikut|benar\s+atau\s+salah\s+untuk)/i', $qText)) {
+                return true;
+            }
+            if ($qType === 'matrix_tf' && count((array) ($lq['statements'] ?? [])) < 2) {
+                return true;
+            }
+            if (AiQuestionService::questionNeedsAiRefinement($lq)) {
+                // Only full-doc extract if text/options itself looks malformed; generic explanation alone is handled later if needed
+                $withoutMath = preg_replace('/\$\$[\s\S]*?\$\$|\$[^$\n]+\$/', '', $qText) ?? $qText;
+                if (preg_match('/\\\\(?:frac|sqrt|times|div|le|ge)/', $withoutMath) || preg_match('/[\x{FFFD}\x{E000}-\x{F8FF}]/u', $qText)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     protected function assignExtractedImages(array &$parsedQuestions, array $extractedImages, bool $usedAi = false): void

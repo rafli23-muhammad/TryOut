@@ -59,7 +59,9 @@ class AiQuestionService
             . ($packageTitle !== '' ? "Nama Paket Target: {$packageTitle}\n" : '')
             . "Tugas WAJIB:\n"
             . "1. Baca seluruh halaman dokumen (Halaman 1, 2, 3, dst) secara lengkap. Jika tata letak 2 kolom, baca KOLOM KIRI dari atas ke bawah terlebih dahulu, lalu KOLOM KANAN dari atas ke bawah pada setiap halaman.\n"
-            . "2. JANGAN lewatkan SATU NOMOR SOAL pun! Periksa urutan nomor 1, 2, 3, ... hingga nomor terakhir di halaman terakhir. Jika sebuah soal terpotong antar-kolom atau antar-halaman, gabungkan menjadi satu soal utuh.\n"
+            . "2. HANYA ekstrak butir SOAL UJIAN yang benar-benar ada! JANGAN mengarang/membuat soal palsu dari halaman sampul (cover), daftar isi, petunjuk umum pengisian, header/footer bimbel, kata pengantar, tabel rekap kunci jawaban ringkas tanpa teks soal, halaman kosong, atau paragraf bacaan pengantar yang berdiri sendiri. Jika suatu halaman/bagian tidak memuat soal nyata, kembalikan `\"questions\": []`.\n"
+            . "   - Jika wacana/teks bacaan digunakan untuk beberapa soal (mis. \"Teks untuk soal nomor 1–3\"), JANGAN jadikan wacana itu soal terpisah — sertakan teks/ringkasan wacana yang relevan ke dalam `text` soal nomor tersebut.\n"
+            . "   - JANGAN lewatkan nomor soal nyata yang ada! Periksa urutan nomor 1, 2, 3, ... hingga nomor terakhir pada naskah soal, dan gabungkan soal yang terpotong antar-kolom/halaman menjadi satu soal utuh.\n"
             . "3. Ekstrak SEMUA jenis soal tanpa terkecuali:\n"
             . "   - 'pg': Pilihan Ganda 1 jawaban benar (opsi A–E, termasuk soal pernyataan bernomor (1),(2),(3)/(I),(II),(III) selama opsinya berupa A–E dan hanya 1 jawaban benar).\n"
             . "   - 'mcma': Pilihan Ganda Kompleks >1 jawaban benar — ciri: kotak centang (☐/□) atau instruksi \"jawaban benar lebih dari satu\" / \"pilih semua jawaban yang benar\" / \"beri tanda centang\". Tetap petakan tiap pilihan berurutan ke key \"A\",\"B\",\"C\",\"D\",\"E\" pada `options` (tanpa menulis simbol ☐), dan isi `correct_answer` array misal [\"A\",\"C\"].\n"
@@ -157,6 +159,41 @@ class AiQuestionService
             }
         }
         return $letters;
+    }
+
+    /**
+     * Detect phantom items generated from covers, instructions, table-of-contents, headers, or key tables.
+     */
+    protected static function isNonQuestionNoise(string $rawTextVal, array $cleanOptions, array $statements, ?int $imageIndex): bool
+    {
+        if (!empty($statements) || count($cleanOptions) >= 2) {
+            return false;
+        }
+
+        $low = mb_strtolower(trim($rawTextVal));
+        if ($low === '') {
+            return true;
+        }
+
+        $noisePattern = '/^(?:'
+            . 'daftar\s+isi|kata\s+pengantar|petunjuk\s+(?:umum|pengerjaan|pengisian)|'
+            . 'selamat\s+mengerjakan|lembar\s+jawaban|halaman\s+kosong|'
+            . 'kunci\s+jawaban(?:\s+dan\s+pembahasan)?|kunci\s+&\s+pembahasan|'
+            . 'bimbingan\s+belajar\s+\w+|bimbel\s+cemerlang|'
+            . 'bacalah\s+(?:teks|bacaan|wacana)\s+berikut(?:\s+untuk\s+(?:menjawab\s+)?soal\s+nomor\s+[\d\s\-s\.d,]+)?'
+            . ')[\.\:\s]*$/iu';
+
+        if ($imageIndex === null && empty($cleanOptions) && preg_match($noisePattern, $low)) {
+            return true;
+        }
+
+        // Reject short non-interrogative heading lines with 0 options, 0 statements, and 0 images
+        $hasQuestionPunctuation = str_contains($low, '?') || str_contains($low, '...') || str_contains($low, '…') || str_contains($low, '=');
+        if ($imageIndex === null && empty($cleanOptions) && str_word_count($low) <= 6 && !$hasQuestionPunctuation && !preg_match('/(?:tentukan|hitung|pilih|analisis|simpulkan|berapakah|apakah|manakah|jelaskan|pernyataan)/i', $low)) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -326,6 +363,10 @@ class AiQuestionService
             }
 
             $imageIndex = (isset($rq['image_index']) && is_numeric($rq['image_index'])) ? (int) $rq['image_index'] : null;
+
+            if (self::isNonQuestionNoise($rawTextVal, $cleanOptions, $statements, $imageIndex)) {
+                continue;
+            }
 
             $normalized[] = PdfQuestionExtractor::aiRefineQuestion([
                 'number' => (int) ($rq['number'] ?? ($idx + 1)),
@@ -687,14 +728,21 @@ class AiQuestionService
                 }
                 $chunkPdfPath = $tmpDir . '/chunk_' . $chunkIdx . '.pdf';
                 if (count($slice) === 1) {
+                    $chunkFileToCheck = $slice[0];
                     $chunkData = @file_get_contents($slice[0]);
                 } else {
                     $cmd = 'pdfunite ' . implode(' ', array_map('escapeshellarg', $slice)) . ' ' . escapeshellarg($chunkPdfPath) . ' 2>/dev/null';
                     @shell_exec($cmd);
+                    $chunkFileToCheck = $chunkPdfPath;
                     $chunkData = file_exists($chunkPdfPath) ? @file_get_contents($chunkPdfPath) : false;
                 }
 
                 if (!is_string($chunkData) || $chunkData === '' || strlen($chunkData) > 18 * 1024 * 1024) {
+                    continue;
+                }
+
+                // Skip completely blank / empty separator PDF chunks before calling AI
+                if (self::isBlankPdfChunk($chunkFileToCheck)) {
                     continue;
                 }
 
@@ -728,6 +776,25 @@ class AiQuestionService
             }
             @rmdir($tmpDir);
         }
+    }
+
+    protected static function isBlankPdfChunk(string $chunkPdfPath): bool
+    {
+        if (!file_exists($chunkPdfPath)) {
+            return false;
+        }
+        $pdftotext = trim((string) @shell_exec('command -v pdftotext 2>/dev/null'));
+        $pdfimages = trim((string) @shell_exec('command -v pdfimages 2>/dev/null'));
+        if ($pdftotext === '' || $pdfimages === '') {
+            return false;
+        }
+        $txt = trim((string) @shell_exec(escapeshellcmd($pdftotext) . ' ' . escapeshellarg($chunkPdfPath) . ' - 2>/dev/null'));
+        if (mb_strlen($txt) >= 20) {
+            return false;
+        }
+        $imgList = trim((string) @shell_exec(escapeshellcmd($pdfimages) . ' -list ' . escapeshellarg($chunkPdfPath) . ' 2>/dev/null'));
+        $lines = array_filter(explode("\n", $imgList), fn($l) => preg_match('/^\s*\d+\s+\d+\s+\w+/i', $l));
+        return empty($lines);
     }
 
     protected static function chunkImageParts(array $imageInfos, int $maxCount, int $maxBytes): array
@@ -826,12 +893,14 @@ class AiQuestionService
                     if (!empty($decoded['question_numbers_found']) && is_array($decoded['question_numbers_found'])) {
                         $reportedLastNum = max($reportedLastNum, (int) max(array_map('intval', $decoded['question_numbers_found'])));
                     }
+                    $hasValidQuestionsKey = is_array($decoded) && array_key_exists('questions', $decoded) && is_array($decoded['questions']);
                     $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
                     if (is_array($rawQuestions) && !empty($rawQuestions)) {
                         foreach ($rawQuestions as $rq) {
                             $allRaw[] = $rq;
                         }
-                    } else {
+                    } elseif (!$hasValidQuestionsKey) {
+                        // Retry only when JSON payload itself was malformed/truncated, NOT when chunk validly reported 0 questions
                         $failedPayloads[] = $wave[$rIdx];
                     }
                 } else {
@@ -892,7 +961,7 @@ class AiQuestionService
                 $missStr = implode(', ', $missGroup);
                 $recParts = $recoveryBase;
                 $recParts[] = [
-                    'text' => "PEMERIKSAAN KELENGKAPAN: Nomor soal [{$missStr}] belum terekstrak. Ekstrak soal nomor [{$missStr}] tersebut dalam JSON `{\"questions\":[...]}`.",
+                    'text' => "PEMERIKSAAN KELENGKAPAN: Nomor soal [{$missStr}] belum terekstrak. Periksa dokumen dan ekstrak HANYA nomor [{$missStr}] yang BENAR-BENAR ADA pada naskah soal. JANGAN mengarang soal baru jika nomor tersebut memang tidak ada di dokumen. Kembalikan JSON `{\"questions\":[...]}`.",
                 ];
                 $recoveryPayloads[] = $recParts;
             }
@@ -949,7 +1018,7 @@ class AiQuestionService
                     $recoveryParts[] = [
                         'text' => "PEMERIKSAAN KELENGKAPAN: Ekstraksi sebelumnya belum menyertakan nomor soal berikut: {$missingStr}. "
                             . "Periksa ulang SELURUH halaman dokumen (kolom kiri, kolom kanan, tabel Benar/Salah majemuk, pilihan kotak centang, dan halaman terakhir), "
-                            . "lalu ekstrak HANYA soal nomor [{$missingStr}] tersebut dalam JSON `{\"questions\":[...]}`.",
+                            . "lalu ekstrak HANYA soal nomor [{$missingStr}] yang BENAR-BENAR ADA pada naskah dalam JSON `{\"questions\":[...]}`. Jangan mengarang soal jika nomor tersebut tidak ada.",
                     ];
                     $recoveryPayloads[] = $recoveryParts;
                 }
@@ -1009,6 +1078,9 @@ class AiQuestionService
         }
 
         $safeReported = ($reportedLastNum >= 2 && $reportedLastNum <= 150) ? $reportedLastNum : 0;
+        if (count($extractedNums) <= 1 && $textMax === 0 && $safeReported === 0) {
+            return [];
+        }
         $targetMax = max($maxExtracted, $textMax, $safeReported);
         if ($targetMax < 2 || $targetMax > 150) {
             return [];
@@ -1025,9 +1097,64 @@ class AiQuestionService
     }
 
     /**
-     * Refine already extracted questions using Gemini AI (with seamless local fallback).
+     * Check whether a parsed question genuinely needs an AI refinement call
+     * (e.g. missing/generic explanation or uncleaned math/OCR artifacts).
      */
-    public static function refineQuestionsWithAi(array $questions): array
+    public static function questionNeedsAiRefinement(array $q): bool
+    {
+        $exp = trim((string) ($q['explanation'] ?? ''));
+        $lowExp = mb_strtolower($exp);
+        if ($exp === ''
+            || mb_strlen($exp) < 25
+            || str_contains($lowExp, 'pembahasan belum tersedia')
+            || str_contains($lowExp, 'pembahasan hasil ekstraksi')
+            || str_contains($lowExp, 'pembahasan dari ekstraksi')
+            || str_contains($lowExp, 'tidak ada pembahasan')
+            || str_contains($lowExp, 'penjelasan belum')
+        ) {
+            return true;
+        }
+
+        $fields = [(string) ($q['text'] ?? ''), $exp];
+        foreach ((array) ($q['options'] ?? []) as $opt) {
+            $fields[] = (string) $opt;
+        }
+        foreach ((array) ($q['statements'] ?? []) as $st) {
+            $fields[] = (string) $st;
+        }
+
+        foreach ($fields as $f) {
+            if ($f === '') {
+                continue;
+            }
+            // Broken replacement glyphs or PUA equation characters
+            if (preg_match('/[\x{FFFD}\x{E000}-\x{F8FF}]/u', $f)) {
+                return true;
+            }
+            // Control-char corrupted LaTeX tokens (\times -> imes, \text -> ext)
+            if (preg_match('/(?<![a-zA-Z])(?:imes|ext\{|rac\{|qrt\{)/', $f)) {
+                return true;
+            }
+            // Odd number of standalone KaTeX $ delimiters
+            $plainDollarCount = substr_count(str_replace('$$', '', $f), '$');
+            if ($plainDollarCount % 2 !== 0) {
+                return true;
+            }
+            // Raw LaTeX commands without $...$ math wrapping
+            $withoutMath = preg_replace('/\$\$[\s\S]*?\$\$|\$[^$\n]+\$/', '', $f) ?? $f;
+            if (preg_match('/\\\\(?:frac|sqrt|times|div|le|ge|mid|in|cup|cap|begin|end)\b/', $withoutMath)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Refine already extracted questions using Gemini AI (with seamless local fallback).
+     * When $onlyWhenNeeded is true, clean questions with complete explanations are skipped without calling AI.
+     */
+    public static function refineQuestionsWithAi(array $questions, bool $onlyWhenNeeded = false): array
     {
         // Always apply local math cleanup & arrow formatting first
         $locallyRefined = array_map(fn($q) => PdfQuestionExtractor::aiRefineQuestion($q), $questions);
@@ -1042,6 +1169,9 @@ class AiQuestionService
 
         $payloadItems = [];
         foreach ($locallyRefined as $idx => $q) {
+            if ($onlyWhenNeeded && !self::questionNeedsAiRefinement($q)) {
+                continue;
+            }
             $itemPayload = [
                 'index' => $idx,
                 'type' => $q['type'] ?? 'pg',
@@ -1054,6 +1184,14 @@ class AiQuestionService
                 $itemPayload['statements'] = $q['statements'];
             }
             $payloadItems[] = $itemPayload;
+        }
+
+        if (empty($payloadItems)) {
+            return [
+                'questions' => $locallyRefined,
+                'used_ai' => false,
+                'skipped_unnecessary' => true,
+            ];
         }
 
         // Batch into groups of 15 so even 30-50+ questions refine without JSON truncation

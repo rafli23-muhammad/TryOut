@@ -570,7 +570,7 @@
                     }
                 });
 
-                document.getElementById('ai-status-desc').innerText = '✨ Berhasil! Seluruh simbol rumus, matematika, dan pembahasan telah dirapikan secara otomatis.';
+                document.getElementById('ai-status-desc').innerText = data.message || '✨ Berhasil! Seluruh simbol rumus, matematika, dan pembahasan telah dirapikan secara otomatis.';
                 setTimeout(() => {
                     banner.classList.add('hidden');
                 }, 4000);
