@@ -1431,6 +1431,11 @@ class CemerlangTryoutTest extends TestCase
             ],
             'correct_answer' => 'B',
             'explanation' => 'Himpunan $P = \{2, 3, 5, 7\}$. Maka $Q \cup R = \{1, 2, 5, 7, 9, 10\}$ dan $\angle BCD = 110^\circ$.',
+            'statements' => [
+                'Sin β = 3/4',
+                'Cos β = $\frac{\sqrt{7}}{4}$',
+                'Tan β = $\frac{3\sqrt{7}}{7}$',
+            ],
         ]);
 
         $this->assertStringContainsString('P = {x | 2 ≤ x < 8, x ∈ bilangan prima}', $refined['text']);
@@ -1440,6 +1445,8 @@ class CemerlangTryoutTest extends TestCase
         $this->assertEquals('$\frac{a^4}{2^6 b^2}$', $refined['options']['C']);
         $this->assertStringContainsString('Q ∪ R = {1, 2, 5, 7, 9, 10}', $refined['explanation']);
         $this->assertStringContainsString('∠BCD = 110°', $refined['explanation']);
+        $this->assertEquals('Cos β = √7/4', $refined['statements'][1]);
+        $this->assertEquals('Tan β = 3√7/7', $refined['statements'][2]);
 
         // Matrix TF extracted & saved from pdf_preview
         $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];

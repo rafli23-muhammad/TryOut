@@ -825,6 +825,21 @@ class PdfQuestionExtractor
             }
         }
 
+        // Convert simple single-token square roots (\sqrt{7}, \sqrt{x}) -> √7, √x
+        $text = preg_replace('/\\\\sqrt\{([a-zA-Z0-9]{1,6})\}/', '√$1', $text);
+
+        // Simplify basic scalar/root fractions like \frac{3}{4}, \frac{√7}{4}, \frac{3√7}{7} -> 3/4, √7/4, 3√7/7
+        // while keeping algebraic/exponential/multi-term fractions (\frac{a^4}{2^6 b^2}, \frac{x+1}{2}) for KaTeX.
+        $text = preg_replace_callback('/\\\\(?:frac|dfrac|tfrac)\{([^{}]+)\}\{([^{}]+)\}/u', function ($m) {
+            $num = trim($m[1]);
+            $den = trim($m[2]);
+            $isSimpleScalar = static fn(string $s): bool => (bool) preg_match('/^[0-9]*√?[0-9]{1,5}$/u', $s);
+            if ($isSimpleScalar($num) && $isSimpleScalar($den)) {
+                return $num . '/' . $den;
+            }
+            return $m[0];
+        }, $text);
+
         // Remove single $ ... $ delimiters ONLY when the inner formula contains no complex KaTeX syntax
         $text = preg_replace_callback('/(?<!\$)\$(?!\$)([^\n$]+?)(?<!\$)\$(?!\$)/', function ($m) {
             $inner = trim(preg_replace('/\s+/', ' ', $m[1]));

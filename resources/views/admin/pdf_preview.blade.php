@@ -176,13 +176,25 @@
                             @php $mKey = $matrixCorrect[(string)$mIdx] ?? ($matrixCorrect[$mIdx] ?? 'Benar'); @endphp
                             <div class="flex items-center gap-2">
                                 <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">{{ $mIdx + 1 }}</span>
-                                <input type="text" name="questions[{{ $i }}][matrix_statements][{{ $mIdx }}]" value="{{ $stmt }}" class="q-matrix-stmt flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
-                                <select name="questions[{{ $i }}][correct_matrix][{{ $mIdx }}]" class="px-2.5 py-2 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-xs font-bold text-emerald-900">
+                                <input type="text" name="questions[{{ $i }}][matrix_statements][{{ $mIdx }}]" value="{{ $stmt }}" oninput="refreshMathPreview({{ $i }})" class="q-matrix-stmt flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                                <select name="questions[{{ $i }}][correct_matrix][{{ $mIdx }}]" onchange="refreshMathPreview({{ $i }})" class="q-matrix-key px-2.5 py-2 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-xs font-bold text-emerald-900">
                                     <option value="Benar" {{ strcasecmp($mKey, 'Benar') === 0 ? 'selected' : '' }}>Benar</option>
                                     <option value="Salah" {{ strcasecmp($mKey, 'Salah') === 0 ? 'selected' : '' }}>Salah</option>
                                 </select>
                             </div>
                         @endforeach
+                        <div class="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2 text-xs text-slate-700 space-y-1">
+                            <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 block"><i class="fa-solid fa-eye mr-1"></i> Pratinjau Pernyataan Siswa:</span>
+                            <div id="preview-matrix-{{ $i }}" class="space-y-1 math-live-preview">
+                                @foreach($matrixStmts as $mIdx => $stmt)
+                                    @php $mKey = $matrixCorrect[(string)$mIdx] ?? ($matrixCorrect[$mIdx] ?? 'Benar'); @endphp
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span><b>{{ $mIdx + 1 }}.</b> {{ $stmt }}</span>
+                                        <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">{{ ucfirst(strtolower($mKey)) }}</span>
+                                    </div>
+                                @endforeach
+                            </div>
+                        </div>
                     </div>
                 @else
                     <div>
@@ -321,6 +333,18 @@
             });
             pOpts.innerHTML = parts.join(' ');
             renderKatexBox(pOpts);
+        }
+        const pMatrix = document.getElementById('preview-matrix-' + index);
+        if (pMatrix) {
+            const stmts = row.querySelectorAll('.q-matrix-stmt');
+            const keys = row.querySelectorAll('.q-matrix-key');
+            const rowsHtml = [];
+            stmts.forEach((inp, mIdx) => {
+                const keyVal = keys[mIdx]?.value || 'Benar';
+                rowsHtml.push(`<div class="flex items-center justify-between gap-2"><span><b>${mIdx + 1}.</b> ${escPreview(inp.value)}</span><span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">${escPreview(keyVal)}</span></div>`);
+            });
+            pMatrix.innerHTML = rowsHtml.join('');
+            renderKatexBox(pMatrix);
         }
     }
 

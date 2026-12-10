@@ -95,26 +95,45 @@
                     {!! nl2br(e($q['text'])) !!}
                 </div>
 
-                <!-- Options -->
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs mb-4">
-                    @foreach($q['options'] ?? [] as $k => $val)
-                        @php
-                            $isKey = false;
-                            if (is_array($q['correct_answer'])) {
-                                $isKey = in_array($k, $q['correct_answer']);
-                            } else {
-                                $isKey = (strtoupper(trim((string)$q['correct_answer'])) === strtoupper(trim((string)$k)));
-                            }
-                        @endphp
-                        <div class="p-2.5 rounded-xl border flex items-center space-x-2 {{ $isKey ? 'bg-emerald-50 border-emerald-300 font-bold text-emerald-950' : 'bg-slate-50 border-slate-200 text-slate-700' }}">
-                            <span class="w-5 h-5 rounded flex items-center justify-center font-bold text-[10px] {{ $isKey ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600' }}">{{ $k }}</span>
-                            <span class="break-words flex-1 leading-relaxed">{{ $val }}</span>
-                            @if($isKey)
-                                <i class="fa-solid fa-check text-emerald-600 text-xs"></i>
-                            @endif
-                        </div>
-                    @endforeach
-                </div>
+                <!-- Options / Matrix Statements -->
+                @if(($q['type'] ?? '') === 'matrix_tf' || !empty($q['statements']))
+                    @php
+                        $stmts = $q['statements'] ?? (is_array($q['options'] ?? null) ? array_values($q['options']) : []);
+                        $matrixAns = is_array($q['correct_answer'] ?? null) ? $q['correct_answer'] : [];
+                    @endphp
+                    <div class="space-y-1.5 text-xs mb-4">
+                        @foreach($stmts as $mIdx => $stmtText)
+                            @php $mKey = $matrixAns[(string)$mIdx] ?? ($matrixAns[$mIdx] ?? 'Benar'); @endphp
+                            <div class="p-2.5 rounded-xl border bg-slate-50 border-slate-200 flex items-center justify-between gap-3">
+                                <div class="flex items-center space-x-2 min-w-0 flex-1">
+                                    <span class="w-5 h-5 rounded bg-slate-200 text-slate-700 flex items-center justify-center font-bold text-[10px] shrink-0">{{ $mIdx + 1 }}</span>
+                                    <span class="break-words leading-relaxed text-slate-800">{{ $stmtText }}</span>
+                                </div>
+                                <span class="px-2.5 py-0.5 rounded-lg font-bold text-[10px] shrink-0 {{ strcasecmp($mKey, 'Salah') === 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800' }}">{{ ucfirst(strtolower($mKey)) }}</span>
+                            </div>
+                        @endforeach
+                    </div>
+                @else
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs mb-4">
+                        @foreach($q['options'] ?? [] as $k => $val)
+                            @php
+                                $isKey = false;
+                                if (is_array($q['correct_answer'])) {
+                                    $isKey = in_array($k, $q['correct_answer']);
+                                } else {
+                                    $isKey = (strtoupper(trim((string)$q['correct_answer'])) === strtoupper(trim((string)$k)));
+                                }
+                            @endphp
+                            <div class="p-2.5 rounded-xl border flex items-center space-x-2 {{ $isKey ? 'bg-emerald-50 border-emerald-300 font-bold text-emerald-950' : 'bg-slate-50 border-slate-200 text-slate-700' }}">
+                                <span class="w-5 h-5 rounded flex items-center justify-center font-bold text-[10px] {{ $isKey ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600' }}">{{ $k }}</span>
+                                <span class="break-words flex-1 leading-relaxed">{{ $val }}</span>
+                                @if($isKey)
+                                    <i class="fa-solid fa-check text-emerald-600 text-xs"></i>
+                                @endif
+                            </div>
+                        @endforeach
+                    </div>
+                @endif
 
                 <!-- Pembahasan Lengkap & Rumus -->
                 <div class="bg-[#FFF7E9] p-4 rounded-2xl border-2 border-amber-300/80 text-xs text-slate-800 leading-relaxed space-y-1.5">
