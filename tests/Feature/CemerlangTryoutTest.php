@@ -1850,6 +1850,65 @@ class CemerlangTryoutTest extends TestCase
         $this->assertStringContainsString('10<sup>-5</sup>', $expHtml);
         $this->assertStringContainsString('x<sup>n-1</sup>', $expHtml);
     }
+
+    public function test_multi_section_restarted_numbering_keeps_all_30_distinct_questions(): void
+    {
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestMultiSectionKey');
+
+        // Section 1: Soal 1..15 (Literasi Bahasa Indonesia), Section 2: Soal 1..15 (Matematika)
+        $all30 = [];
+        for ($n = 1; $n <= 15; $n++) {
+            $all30[] = [
+                'number' => $n,
+                'page' => 1,
+                'type' => 'pg',
+                'text' => "Soal Bahasa Indonesia nomor {$n}: gagasan utama paragraf ke-{$n}?",
+                'options' => ['A' => 'Kalimat 1', 'B' => 'Kalimat 2'],
+                'correct_answer' => 'A',
+                'explanation' => "Pembahasan B.Indo {$n}",
+            ];
+        }
+        for ($n = 1; $n <= 15; $n++) {
+            $all30[] = [
+                'number' => $n,
+                'page' => 3,
+                'type' => 'pg',
+                'text' => "Soal Matematika nomor {$n}: hasil dari {$n} + " . ($n * 2) . ' adalah?',
+                'options' => ['A' => (string) ($n * 3), 'B' => '0'],
+                'correct_answer' => 'A',
+                'explanation' => "Pembahasan Mat {$n}",
+            ];
+        }
+
+        // Also include an identical overlapping duplicate of Bahasa Indonesia #1 (must merge to 1, leaving 30 total)
+        $all30[] = [
+            'number' => 1,
+            'page' => 1,
+            'type' => 'pg',
+            'text' => 'Soal Bahasa Indonesia nomor 1: gagasan utama paragraf ke-1?',
+            'options' => ['A' => 'Kalimat 1'],
+            'correct_answer' => 'A',
+            'explanation' => 'Dup',
+        ];
+
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode(['last_question_number' => 15, 'questions' => $all30]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $res = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi('Paket Tryout Gabungan 2 Subtes (30 Soal)');
+        $this->assertTrue($res['success']);
+        $this->assertCount(30, $res['questions']);
+        $this->assertStringContainsString('Bahasa Indonesia nomor 1:', $res['questions'][0]['text']);
+        $this->assertStringContainsString('Matematika nomor 1:', $res['questions'][15]['text']);
+    }
 }
 
 

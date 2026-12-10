@@ -69,9 +69,10 @@ class AiQuestionService
             . "   - PENTING FORMAT JSON: Setiap backslash LaTeX di dalam string JSON WAJIB ditulis ganda (`\\\\frac`, `\\\\sqrt`, `\\\\begin`, `\\\\times`, `\\\\text`), dan untuk simbol kali/derajat/satuan lebih baik langsung tulis Unicode (`×`, `°`, `cm³`) agar tidak pernah berubah menjadi karakter tab/kontrol.\n"
             . "6. Tuliskan pembahasan yang padat dan akurat (2-3 kalimat inti per soal) agar seluruh soal dan pembahasannya termuat lengkap.\n"
             . "7. Kembalikan HANYA JSON valid berurutan berdasarkan `number` (1, 2, 3, ...) dengan struktur:\n"
-            . '{"last_question_number":1,"questions":[{"number":1,"page":1,"has_diagram":false,"image_index":null,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"statements":[],"correct_answer":"A","explanation":"..."}]}' . "\n"
+            . '{"last_question_number":1,"question_numbers_found":[1],"questions":[{"number":1,"page":1,"has_diagram":false,"image_index":null,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"statements":[],"correct_answer":"A","explanation":"..."}]}' . "\n"
             . "Aturan field:\n"
             . "- last_question_number: angka nomor soal TERAKHIR yang terlihat pada dokumen/bagian ini.\n"
+            . "- question_numbers_found: daftar array angka semua nomor soal yang terlihat pada dokumen/bagian ini sebelum mengekstrak `questions`.\n"
             . "- type:\n"
             . "  * 'pg': Pilihan Ganda 1 jawaban.\n"
             . "  * 'mcma': Pilihan Ganda Kompleks >1 jawaban (correct_answer berupa array ['A','C']).\n"
@@ -91,8 +92,19 @@ class AiQuestionService
     {
         $normalized = [];
         foreach ($rawQuestions as $idx => $rq) {
-            if (!is_array($rq) || trim((string) ($rq['text'] ?? '')) === '') {
+            if (!is_array($rq)) {
                 continue;
+            }
+            $rawTextVal = trim((string) ($rq['text'] ?? $rq['question'] ?? $rq['pertanyaan'] ?? $rq['soal'] ?? ''));
+            $hasVisualOrBody = (isset($rq['image_index']) && is_numeric($rq['image_index']))
+                || !empty($rq['image'])
+                || !empty($rq['statements'])
+                || (!empty($rq['options']) && is_array($rq['options']));
+            if ($rawTextVal === '') {
+                if (!$hasVisualOrBody) {
+                    continue;
+                }
+                $rawTextVal = 'Perhatikan gambar dan pernyataan berikut ini.';
             }
             $type = strtolower(trim((string) ($rq['type'] ?? 'pg')));
             if (!in_array($type, ['pg', 'mcma', 'tf', 'matrix_tf'], true)) {
@@ -147,7 +159,7 @@ class AiQuestionService
                 'image_index' => $imageIndex,
                 'used_ai' => true,
                 'type' => $type,
-                'text' => (string) $rq['text'],
+                'text' => $rawTextVal,
                 'image' => $rq['image'] ?? null,
                 'options' => $options,
                 'statements' => $statements,
@@ -156,31 +168,59 @@ class AiQuestionService
             ]);
         }
 
-        // Deduplicate by question number (preferring the richer item) and sort strictly ascending
-        $byNumber = [];
+        // Deduplicate ONLY true overlapping duplicates (same number AND similar text),
+        // preserving distinct questions when multi-section exams restart numbering at 1.
+        $deduped = [];
+        $makeSig = static fn(array $q): string => preg_replace('/[^a-z0-9]/', '', mb_strtolower(mb_substr((string) ($q['text'] ?? ''), 0, 100))) ?? '';
+        $itemRichness = static fn(array $q): int => mb_strlen((string) ($q['text'] ?? ''))
+            + count($q['options'] ?? []) * 20
+            + count($q['statements'] ?? []) * 20
+            + (isset($q['image_index']) ? 10 : 0);
+
         foreach ($normalized as $qItem) {
             $num = (int) ($qItem['number'] ?? 0);
-            if ($num <= 0) {
-                $byNumber[] = $qItem;
-                continue;
-            }
-            if (!isset($byNumber[$num])) {
-                $byNumber[$num] = $qItem;
-            } else {
-                $existingScore = mb_strlen((string) ($byNumber[$num]['text'] ?? '')) + count($byNumber[$num]['options'] ?? []) * 20 + count($byNumber[$num]['statements'] ?? []) * 20 + (isset($byNumber[$num]['image_index']) ? 10 : 0);
-                $newScore = mb_strlen((string) ($qItem['text'] ?? '')) + count($qItem['options'] ?? []) * 20 + count($qItem['statements'] ?? []) * 20 + (isset($qItem['image_index']) ? 10 : 0);
-                if ($newScore > $existingScore) {
-                    if (!isset($qItem['image_index']) && isset($byNumber[$num]['image_index'])) {
-                        $qItem['image_index'] = $byNumber[$num]['image_index'];
-                        $qItem['has_diagram'] = true;
+            $sig = $makeSig($qItem);
+            $merged = false;
+
+            if ($num > 0) {
+                foreach ($deduped as $dIdx => $existing) {
+                    if ((int) ($existing['number'] ?? 0) !== $num) {
+                        continue;
                     }
-                    $byNumber[$num] = $qItem;
+                    $eSig = $makeSig($existing);
+                    $isSameQuestion = ($sig !== '' && $eSig !== '' && ($sig === $eSig || str_starts_with($sig, substr($eSig, 0, 28)) || str_starts_with($eSig, substr($sig, 0, 28))))
+                        || ($sig === '' && $eSig === '');
+                    if (!$isSameQuestion && $sig !== '' && $eSig !== '') {
+                        similar_text(substr($sig, 0, 80), substr($eSig, 0, 80), $pct);
+                        $isSameQuestion = ($pct >= 60.0);
+                    }
+
+                    if ($isSameQuestion) {
+                        if ($itemRichness($qItem) > $itemRichness($existing)) {
+                            if (!isset($qItem['image_index']) && isset($existing['image_index'])) {
+                                $qItem['image_index'] = $existing['image_index'];
+                                $qItem['has_diagram'] = true;
+                            }
+                            $deduped[$dIdx] = $qItem;
+                        }
+                        $merged = true;
+                        break;
+                    }
                 }
+            }
+
+            if (!$merged) {
+                $deduped[] = $qItem;
             }
         }
 
-        usort($byNumber, fn($a, $b) => ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0)));
-        return array_values($byNumber);
+        // Sort strictly ascending by number only when question numbers are unique across the whole set;
+        // if multi-section numbering restarted (duplicate numbers kept), sort by page then document position.
+        $nums = array_filter(array_column($deduped, 'number'), fn($n) => (int) $n > 0);
+        if (count($nums) === count(array_unique($nums))) {
+            usort($deduped, fn($a, $b) => ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0)));
+        }
+        return array_values($deduped);
     }
 
     /**
@@ -608,6 +648,9 @@ class AiQuestionService
                 if (!empty($res['success'])) {
                     $decoded = self::decodeJsonPayload($res['text']);
                     $reportedLastNum = max($reportedLastNum, (int) ($decoded['last_question_number'] ?? 0));
+                    if (!empty($decoded['question_numbers_found']) && is_array($decoded['question_numbers_found'])) {
+                        $reportedLastNum = max($reportedLastNum, (int) max(array_map('intval', $decoded['question_numbers_found'])));
+                    }
                     $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
                     if (is_array($rawQuestions) && !empty($rawQuestions)) {
                         foreach ($rawQuestions as $rq) {
@@ -623,12 +666,16 @@ class AiQuestionService
             }
         }
 
-        // Retry any failed/empty chunk sequentially once (protects against burst 429 or transient empty chunk)
+        // Retry any failed/empty chunk sequentially once with brief backoff (protects against burst 429)
         foreach ($failedPayloads as $fParts) {
+            usleep(600000);
             $retryRes = self::callGemini($apiKey, $fParts, 95);
             if (!empty($retryRes['success'])) {
                 $decoded = self::decodeJsonPayload($retryRes['text']);
                 $reportedLastNum = max($reportedLastNum, (int) ($decoded['last_question_number'] ?? 0));
+                if (!empty($decoded['question_numbers_found']) && is_array($decoded['question_numbers_found'])) {
+                    $reportedLastNum = max($reportedLastNum, (int) max(array_map('intval', $decoded['question_numbers_found'])));
+                }
                 $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
                 if (is_array($rawQuestions)) {
                     foreach ($rawQuestions as $rq) {
@@ -711,6 +758,9 @@ class AiQuestionService
 
         $decoded = self::decodeJsonPayload($response['text']);
         $reportedLastNum = (int) ($decoded['last_question_number'] ?? 0);
+        if (!empty($decoded['question_numbers_found']) && is_array($decoded['question_numbers_found'])) {
+            $reportedLastNum = max($reportedLastNum, (int) max(array_map('intval', $decoded['question_numbers_found'])));
+        }
         $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
         $normalized = is_array($rawQuestions) ? self::normalizeAiQuestions($rawQuestions) : [];
 
@@ -769,7 +819,7 @@ class AiQuestionService
 
         // Detect sequential question numbers present in rawText (if text layer exists)
         $textMax = 0;
-        if (trim($rawText) !== '' && preg_match_all('/(?:^|\n)\s*(?:Soal\s*(?:No\.?\s*)?|No\.?\s*)?(\d{1,3})[\.\)](?:\s|$)/mu', $rawText, $m)) {
+        if (trim($rawText) !== '' && preg_match_all('/(?:^|\n|\s{2,})(?:Soal\s*(?:No\.?\s*)?|No\.?\s*)?(\d{1,3})[\.\)](?:\s|$)/mu', $rawText, $m)) {
             $candidates = array_values(array_unique(array_map('intval', $m[1])));
             sort($candidates);
             // Count contiguous sequence from 1 (allowing gaps up to 10 when many questions exist) to ignore years like 2024
@@ -1020,7 +1070,7 @@ class AiQuestionService
 
                         if (in_array($status, [429, 500, 502, 503, 504], true)) {
                             if ($attempt === 0) {
-                                sleep(1);
+                                sleep(2);
                                 continue;
                             }
                             if ($idx < count($models) - 1) {
