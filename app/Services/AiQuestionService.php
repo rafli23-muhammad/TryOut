@@ -363,6 +363,7 @@ class AiQuestionService
                 if (!empty($aiItem['explanation'])) {
                     $locallyRefined[$idx]['explanation'] = trim((string) $aiItem['explanation']);
                 }
+                $locallyRefined[$idx] = PdfQuestionExtractor::aiRefineQuestion($locallyRefined[$idx]);
             }
         }
 

@@ -108,7 +108,7 @@
                         @endphp
                         <div class="p-2.5 rounded-xl border flex items-center space-x-2 {{ $isKey ? 'bg-emerald-50 border-emerald-300 font-bold text-emerald-950' : 'bg-slate-50 border-slate-200 text-slate-700' }}">
                             <span class="w-5 h-5 rounded flex items-center justify-center font-bold text-[10px] {{ $isKey ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600' }}">{{ $k }}</span>
-                            <span class="truncate flex-1">{{ $val }}</span>
+                            <span class="break-words flex-1 leading-relaxed">{{ $val }}</span>
                             @if($isKey)
                                 <i class="fa-solid fa-check text-emerald-600 text-xs"></i>
                             @endif
