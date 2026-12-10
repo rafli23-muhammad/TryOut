@@ -1843,6 +1843,12 @@ class CemerlangTryoutTest extends TestCase
         $this->assertStringContainsString('48 × 1 cm³ = 48 cm³', $qOut['explanation']);
         $this->assertStringContainsString('\frac{1}{2}', $qOut['text']);
         $this->assertEquals('48 × 1 cm³', $qOut['options']['B']);
+
+        // Bare exponents outside KaTeX blocks render as raised HTML superscripts (x^3 -> x<sup>3</sup>)
+        $expHtml = \App\Services\PdfQuestionExtractor::renderSafeMathHtml('Jika g(x) = x - 1 dan (f ◦ g)(x) = x^3 - 4x, 10^{-5}, dan x^(n-1)', false);
+        $this->assertStringContainsString('x<sup>3</sup> - 4x', $expHtml);
+        $this->assertStringContainsString('10<sup>-5</sup>', $expHtml);
+        $this->assertStringContainsString('x<sup>n-1</sup>', $expHtml);
     }
 }
 

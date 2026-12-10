@@ -941,6 +941,10 @@ class PdfQuestionExtractor
         if ($allowBold) {
             $escaped = preg_replace('/\*\*(.*?)\*\*/', '<b>$1</b>', $escaped);
         }
+        // Render bare exponents outside KaTeX blocks (e.g. x^3, 2^8, 10^{-5}, x^(n-1)) as crisp HTML superscripts
+        $escaped = preg_replace('/([a-zA-Z0-9\)\]])\^\{([^{}]+)\}/', '$1<sup>$2</sup>', $escaped);
+        $escaped = preg_replace('/([a-zA-Z0-9\)\]])\^\(([^()]{1,24})\)/', '$1<sup>$2</sup>', $escaped);
+        $escaped = preg_replace('/([a-zA-Z0-9\)\]])\^(-?[a-zA-Z0-9]{1,4})(?![a-zA-Z0-9_])/', '$1<sup>$2</sup>', $escaped);
         $html = nl2br($escaped);
 
         return strtr($html, $placeholders);

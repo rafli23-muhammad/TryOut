@@ -189,7 +189,7 @@
                                 @foreach($matrixStmts as $mIdx => $stmt)
                                     @php $mKey = $matrixCorrect[(string)$mIdx] ?? ($matrixCorrect[$mIdx] ?? 'Benar'); @endphp
                                     <div class="flex items-center justify-between gap-2">
-                                        <span><b>{{ $mIdx + 1 }}.</b> {{ $stmt }}</span>
+                                        <span><b>{{ $mIdx + 1 }}.</b> {!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($stmt, false) !!}</span>
                                         <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">{{ ucfirst(strtolower($mKey)) }}</span>
                                     </div>
                                 @endforeach
@@ -226,7 +226,7 @@
                             <div id="preview-opts-{{ $i }}" class="flex flex-wrap items-center gap-x-5 gap-y-2 leading-loose math-live-preview">
                                 @foreach(['A','B','C','D','E'] as $ok)
                                     @if(!empty($item['options'][$ok]))
-                                        <span><b>{{ $ok }}.</b> {{ $item['options'][$ok] }}</span>
+                                        <span><b>{{ $ok }}.</b> {!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($item['options'][$ok], false) !!}</span>
                                     @endif
                                 @endforeach
                             </div>
@@ -299,7 +299,12 @@
             placeholders.push(escPreview(m.replace(/\s*\r?\n\s*/g, ' ')));
             return key;
         });
-        let html = escPreview(safeProtected).replace(/\*\*(.*?)\*\*/g, '<b>$1</b>').replace(/\r?\n/g, '<br>');
+        let html = escPreview(safeProtected)
+            .replace(/\*\*(.*?)\*\*/g, '<b>$1</b>')
+            .replace(/([a-zA-Z0-9\)\]])\^\{([^{}]+)\}/g, '$1<sup>$2</sup>')
+            .replace(/([a-zA-Z0-9\)\]])\^\(([^()]{1,24})\)/g, '$1<sup>$2</sup>')
+            .replace(/([a-zA-Z0-9\)\]])\^(-?[a-zA-Z0-9]{1,4})(?![a-zA-Z0-9_])/g, '$1<sup>$2</sup>')
+            .replace(/\r?\n/g, '<br>');
         placeholders.forEach((val, idx) => {
             html = html.replace(`@@KM${idx}@@`, val);
         });
@@ -341,7 +346,7 @@
             [['A','.q-opt-a'],['B','.q-opt-b'],['C','.q-opt-c'],['D','.q-opt-d'],['E','.q-opt-e']].forEach(([lbl, sel]) => {
                 const inp = row.querySelector(sel);
                 if (inp && inp.value.trim() !== '') {
-                    parts.push(`<span><b>${lbl}.</b> ${escPreview(inp.value)}</span>`);
+                    parts.push(`<span><b>${lbl}.</b> ${fmtPreviewHtml(inp.value)}</span>`);
                 }
             });
             pOpts.innerHTML = parts.join(' ');
@@ -354,7 +359,7 @@
             const rowsHtml = [];
             stmts.forEach((inp, mIdx) => {
                 const keyVal = keys[mIdx]?.value || 'Benar';
-                rowsHtml.push(`<div class="flex items-center justify-between gap-2"><span><b>${mIdx + 1}.</b> ${escPreview(inp.value)}</span><span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">${escPreview(keyVal)}</span></div>`);
+                rowsHtml.push(`<div class="flex items-center justify-between gap-2"><span><b>${mIdx + 1}.</b> ${fmtPreviewHtml(inp.value)}</span><span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">${escPreview(keyVal)}</span></div>`);
             });
             pMatrix.innerHTML = rowsHtml.join('');
             renderKatexBox(pMatrix);

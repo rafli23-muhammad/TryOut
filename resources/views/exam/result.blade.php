@@ -353,7 +353,7 @@
                                         {{ $optKey }}
                                     </span>
                                 @endif
-                                <span class="flex-1">{{ $optVal }}</span>
+                                <span class="flex-1">{!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($optVal, false) !!}</span>
 
                                 @if($isThisCorrectKey)
                                     <span class="text-[11px] font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">
@@ -394,7 +394,7 @@
                                             <td class="py-3.5 px-4 sm:px-6 font-medium text-slate-800">
                                                 <div class="flex items-start space-x-2.5">
                                                     <span class="w-5 h-5 rounded-full bg-slate-200 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5">{{ $sIdx + 1 }}</span>
-                                                    <span>{{ $sText }}</span>
+                                                    <span>{!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($sText, false) !!}</span>
                                                 </div>
                                             </td>
                                             <td class="py-3.5 px-3 text-center font-bold">

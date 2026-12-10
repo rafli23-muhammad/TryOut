@@ -471,7 +471,12 @@
             placeholders.push(escapeHtml(m.replace(/\s*\r?\n\s*/g, ' ')));
             return key;
         });
-        let html = escapeHtml(safeProtected).replace(/\*\*(.*?)\*\*/g, '<b>$1</b>').replace(/\r?\n/g, '<br>');
+        let html = escapeHtml(safeProtected)
+            .replace(/\*\*(.*?)\*\*/g, '<b>$1</b>')
+            .replace(/([a-zA-Z0-9\)\]])\^\{([^{}]+)\}/g, '$1<sup>$2</sup>')
+            .replace(/([a-zA-Z0-9\)\]])\^\(([^()]{1,24})\)/g, '$1<sup>$2</sup>')
+            .replace(/([a-zA-Z0-9\)\]])\^(-?[a-zA-Z0-9]{1,4})(?![a-zA-Z0-9_])/g, '$1<sup>$2</sup>')
+            .replace(/\r?\n/g, '<br>');
         placeholders.forEach((val, idx) => {
             html = html.replace(`@@KM${idx}@@`, val);
         });

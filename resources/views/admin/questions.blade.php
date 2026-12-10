@@ -107,7 +107,7 @@
                             <div class="p-2.5 rounded-xl border bg-slate-50 border-slate-200 flex items-center justify-between gap-3">
                                 <div class="flex items-center space-x-2 min-w-0 flex-1">
                                     <span class="w-5 h-5 rounded bg-slate-200 text-slate-700 flex items-center justify-center font-bold text-[10px] shrink-0">{{ $mIdx + 1 }}</span>
-                                    <span class="break-words leading-relaxed text-slate-800">{{ $stmtText }}</span>
+                                    <span class="break-words leading-relaxed text-slate-800">{!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($stmtText, false) !!}</span>
                                 </div>
                                 <span class="px-2.5 py-0.5 rounded-lg font-bold text-[10px] shrink-0 {{ strcasecmp($mKey, 'Salah') === 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800' }}">{{ ucfirst(strtolower($mKey)) }}</span>
                             </div>
@@ -126,7 +126,7 @@
                             @endphp
                             <div class="p-2.5 rounded-xl border flex items-center space-x-2 {{ $isKey ? 'bg-emerald-50 border-emerald-300 font-bold text-emerald-950' : 'bg-slate-50 border-slate-200 text-slate-700' }}">
                                 <span class="w-5 h-5 rounded flex items-center justify-center font-bold text-[10px] {{ $isKey ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600' }}">{{ $k }}</span>
-                                <span class="break-words flex-1 leading-relaxed">{{ $val }}</span>
+                                <span class="break-words flex-1 leading-relaxed">{!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($val, false) !!}</span>
                                 @if($isKey)
                                     <i class="fa-solid fa-check text-emerald-600 text-xs"></i>
                                 @endif
