@@ -798,8 +798,24 @@ class PdfQuestionExtractor
         $text = preg_replace('/\\\\\(\s*(.*?)\s*\\\\\)/s', '$$1$', $text);
         $text = preg_replace('/\\\\\[\s*(.*?)\s*\\\\\]/s', '$$$$1$$$$', $text);
 
+        // Recover LaTeX commands accidentally mangled by unescaped JSON \t, \f, \b, \r control escapes
+        $text = preg_replace('/(?<=[\s\d\t])imes(?![a-zA-Z])/', '×', $text);
+        $text = preg_replace('/(?:^|(?<=[\s\t\d]))ext\{([^{}]*)\}/', '$1', $text);
+        $text = preg_replace('/(?:\x0C|(?<=[\s$]))rac\{/', '\frac{', $text);
+        $text = preg_replace('/(?:\x08|(?<=[\s$]))inom\{/', '\binom{', $text);
+        $text = preg_replace('/(?:\x08|(?<=[\s$]))egin\{(cases|pmatrix|bmatrix|matrix|aligned)\}/', '\begin{$1}', $text);
+        $text = preg_replace('/\x09heta(?![a-zA-Z])/', 'θ', $text);
+        $text = preg_replace('/\x08eta(?![a-zA-Z])/', 'β', $text);
+        $text = preg_replace('/\x0Dight([)\]}|])/', '\right$1', $text);
+
         // Unwrap \text{...} / \mathrm{...} when it only holds plain words/units
         $text = preg_replace('/\\\\(?:text|mathrm|textbf)\{([^{}]+)\}/', '$1', $text);
+
+        // Clean plain-text unit powers (48 cm^3 -> 48 cm³, 12 m^2 -> 12 m²) without touching algebra variable m^2
+        $text = preg_replace('/\b(km|hm|dam|dm|cm|mm)\^2\b/i', '$1²', $text);
+        $text = preg_replace('/\b(km|hm|dam|dm|cm|mm)\^3\b/i', '$1³', $text);
+        $text = preg_replace('/(?<=\d\s)(m)\^2\b/i', '$1²', $text);
+        $text = preg_replace('/(?<=\d\s)(m)\^3\b/i', '$1³', $text);
 
         // Replace simple inline math symbol commands that look cleaner as Unicode everywhere
         $simpleReplacements = [

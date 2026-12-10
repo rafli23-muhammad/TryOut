@@ -1825,6 +1825,24 @@ class CemerlangTryoutTest extends TestCase
         $this->assertStringContainsString('<b>Langkah:</b><br />', $html);
         $this->assertStringContainsString('$$\begin{cases} x + 2y = 8 \\\\ 3x + 2y = 12 \end{cases}$$', $html);
         $this->assertStringNotContainsString("\n", explode('$$', $html)[1]);
+
+        // Recover single-backslash LaTeX inside raw Gemini JSON ("\times", "\text{ cm}", "\frac{1}{2}") AND already-mangled "48 imes 1 ext{ cm}^3"
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestJsonEscape');
+        $rawUnescapedGeminiJson = '{"questions":[{"number":1,"type":"pg","text":"Hitung \frac{1}{2} dari 48 \times 1 \text{ cm}^3","options":{"A":"24 cm^3","B":"48 imes 1 ext{ cm}^3"},"correct_answer":"A","explanation":"Volume penampung = 48 \times 1 \text{ cm}^3 = 48 \text{ cm}^3. Hasil = \frac{1}{2} \times 48 = 24."}]}';
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::response([
+                'candidates' => [['content' => ['parts' => [['text' => $rawUnescapedGeminiJson]]]]],
+            ], 200),
+        ]);
+
+        $aiRes = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi('1. Hitung 1/2 dari 48 x 1 cm^3');
+        $this->assertTrue($aiRes['success']);
+        $qOut = $aiRes['questions'][0];
+        $this->assertStringNotContainsString('imes', $qOut['explanation']);
+        $this->assertStringNotContainsString('ext{', $qOut['explanation']);
+        $this->assertStringContainsString('48 × 1 cm³ = 48 cm³', $qOut['explanation']);
+        $this->assertStringContainsString('\frac{1}{2}', $qOut['text']);
+        $this->assertEquals('48 × 1 cm³', $qOut['options']['B']);
     }
 }
 

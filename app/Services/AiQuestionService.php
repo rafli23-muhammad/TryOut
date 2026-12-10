@@ -66,6 +66,7 @@ class AiQuestionService
             . "   - Untuk himpunan, pertidaksamaan, dan simbol sederhana, GUNAKAN simbol Unicode bersih TANPA kode LaTeX mentah (contoh: `P = {x | 2 ≤ x < 8, x ∈ bilangan prima}`, opsi `{2, 5, 7}`, `∠BCD = 110°`, `sin β = 3/4` — JANGAN tulis `\\{`, `\\}`, `\\mid`, `\\le`, `\\in`, atau `\\text{...}`).\n"
             . "   - Gunakan KaTeX (`\$...\$` atau `\$\$...\$\$`) untuk SEMUA pecahan bertingkat (`\$\\frac{1}{2}\$`, `\$\\frac{\\sqrt{7}}{4}\$`), pecahan campuran (`\$1\\frac{1}{5}\$`, `\$1\\frac{4}{5}\$`), pangkat rumit (`\$10^{-5}\$`), logaritma/limit/integral/sigma (`\$\\log_2 8\$`, `\$\\lim_{x \\to 0}\$`, `\$\\int_0^1 x^2 dx\$`), matriks (`\$\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}\$`), sistem persamaan (`\$\\begin{cases} x+2y \\le 8 \\\\ 3x+2y \\le 12 \\end{cases}\$`), maupun reaksi/indeks kimia (`\$H_2SO_4\$`), dan PASTIKAN selalu diapit tanda `\$` pembuka dan penutup.\n"
             . "   - PERHATIAN KHUSUS PECAHAN CAMPURAN: Bila ada angka bulat di depan pecahan bertingkat (misalnya `1` diikuti pecahan `1/5`), tulis sebagai pecahan campuran `\$1\\frac{1}{5}\$`, JANGAN pernah digabung menjadi `11/5` atau `14/5`!\n"
+            . "   - PENTING FORMAT JSON: Setiap backslash LaTeX di dalam string JSON WAJIB ditulis ganda (`\\\\frac`, `\\\\sqrt`, `\\\\begin`, `\\\\times`, `\\\\text`), dan untuk simbol kali/derajat/satuan lebih baik langsung tulis Unicode (`×`, `°`, `cm³`) agar tidak pernah berubah menjadi karakter tab/kontrol.\n"
             . "6. Tuliskan pembahasan yang padat dan akurat (2-3 kalimat inti per soal) agar seluruh soal dan pembahasannya termuat lengkap.\n"
             . "7. Kembalikan HANYA JSON valid berurutan berdasarkan `number` (1, 2, 3, ...) dengan struktur:\n"
             . '{"last_question_number":1,"questions":[{"number":1,"page":1,"has_diagram":false,"image_index":null,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"statements":[],"correct_answer":"A","explanation":"..."}]}' . "\n"
@@ -1077,6 +1078,14 @@ class AiQuestionService
         if (preg_match('/```(?:json)?\s*([\s\S]*?)```/i', $cleaned, $m)) {
             $cleaned = trim($m[1]);
         }
+
+        // Repair single-backslash LaTeX commands inside JSON strings (\times, \text, \frac, \binom, \begin, \right, \neq)
+        // so json_decode() never turns \t -> Tab ("imes"/"ext{}"), \f -> FormFeed ("rac{}"), \b -> Backspace ("inom"/"egin").
+        $cleaned = (string) preg_replace(
+            '/(?<!\\\\)\\\\(times|text|textbf|textrm|mathrm|tfrac|tan|theta|triangle|frac|forall|binom|begin|beta|right|rho|neq|notin)(?![a-zA-Z])/',
+            '\\\\\\\\$1',
+            $cleaned
+        );
 
         $decoded = json_decode($cleaned, true);
         if (is_array($decoded)) {
