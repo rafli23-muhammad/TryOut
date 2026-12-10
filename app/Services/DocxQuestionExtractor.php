@@ -1103,7 +1103,8 @@ class DocxQuestionExtractor
     {
         $lines = [];
         foreach (preg_split("/\r\n|\r|\n/", $text) as $rawLine) {
-            $clean = trim(preg_replace('/[ \t]+/', ' ', $rawLine));
+            $stripped = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $rawLine);
+            $clean = trim(preg_replace('/[ \t]+/', ' ', (string) $stripped));
             if ($clean !== '') {
                 $lines[] = $clean;
             }

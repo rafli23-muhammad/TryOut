@@ -1720,6 +1720,84 @@ class CemerlangTryoutTest extends TestCase
         $this->assertCount(30, $res['questions']);
         $this->assertEquals(range(1, 30), array_column($res['questions'], 'number'));
     }
+
+    public function test_excel_bom_title_row_html_xls_and_invalid_utf8_never_error(): void
+    {
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+
+        // 1. CSV with UTF-8 BOM + decorative Title Row on Row 1 + true Header on Row 3 (no Tipe column)
+        $bomCsvPath = tempnam(sys_get_temp_dir(), 'bom_') . '.csv';
+        $bomCsvContent = "\xEF\xBB\xBFBANK SOAL TRY OUT SNBT 2026;\n;\nNo;Pertanyaan;Opsi A;Opsi B;Opsi C;Kunci\n1;Berapa 9 x 9?;72;81;90;B\n";
+        file_put_contents($bomCsvPath, $bomCsvContent);
+
+        $csvUpload = new \Illuminate\Http\UploadedFile($bomCsvPath, 'snbt_bom.csv', 'application/octet-stream', null, true);
+        $csvRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/import-excel', [
+            'excel_file' => $csvUpload,
+            'ai_refine' => '0',
+        ]);
+        $csvRes->assertRedirect('/admin/packages/pkg_utbk_2026/questions');
+        $csvRes->assertSessionHas('success');
+
+        $dataAfterCsv = TryoutDataStore::read();
+        $lastQ = collect($dataAfterCsv['questions'])->last();
+        $this->assertEquals('Berapa 9 x 9?', $lastQ['text']);
+        $this->assertEquals('81', $lastQ['options']['B'] ?? null);
+        $this->assertEquals('B', $lastQ['correct_answer']);
+        @unlink($bomCsvPath);
+
+        // 2. HTML table exported with .xls extension
+        $htmlXlsPath = tempnam(sys_get_temp_dir(), 'htmlxls_') . '.xls';
+        file_put_contents($htmlXlsPath, '<html><body><table><tr><th>Pertanyaan</th><th>A</th><th>B</th><th>Kunci</th></tr><tr><td>Hasil 10 + 15 adalah?</td><td>20</td><td>25</td><td>B</td></tr></table></body></html>');
+        $xlsUpload = new \Illuminate\Http\UploadedFile($htmlXlsPath, 'export_table.xls', 'text/html', null, true);
+        $xlsRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/import-excel', [
+            'excel_file' => $xlsUpload,
+            'ai_refine' => '0',
+        ]);
+        $xlsRes->assertRedirect('/admin/packages/pkg_utbk_2026/questions');
+        $xlsRes->assertSessionHas('success');
+        $dataAfterXls = TryoutDataStore::read();
+        $this->assertEquals('Hasil 10 + 15 adalah?', collect($dataAfterXls['questions'])->last()['text']);
+        @unlink($htmlXlsPath);
+
+        // 3. Invalid non-UTF-8 bytes fed to Gemini extraction must never throw JSON encoding error
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestUtf8Key');
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'questions' => [[
+                                    'number' => 1,
+                                    'type' => 'pg',
+                                    'text' => 'Soal bersih setelah sanitasi UTF-8',
+                                    'options' => ['A' => '1', 'B' => '2'],
+                                    'correct_answer' => 'A',
+                                    'explanation' => 'Ok',
+                                ]],
+                            ]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $dirtyText = "1. Soal dengan byte rusak \x80\xFE\xFF dan simbol valid?";
+        $aiUtf8 = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi($dirtyText);
+        $this->assertTrue($aiUtf8['success']);
+        $this->assertEquals('Soal bersih setelah sanitasi UTF-8', $aiUtf8['questions'][0]['text']);
+
+        // 4. Corrupt/empty Word and PDF fail cleanly with flash error (never 500)
+        $badWordPath = tempnam(sys_get_temp_dir(), 'badword_') . '.docx';
+        file_put_contents($badWordPath, "\x00\x01\x02");
+        $badWordUpload = new \Illuminate\Http\UploadedFile($badWordPath, 'rusak.docx', 'application/octet-stream', null, true);
+        $badWordRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/word/parse', [
+            'word_file' => $badWordUpload,
+        ]);
+        $badWordRes->assertStatus(302);
+        $badWordRes->assertSessionHas('error');
+        @unlink($badWordPath);
+    }
 }
 
 

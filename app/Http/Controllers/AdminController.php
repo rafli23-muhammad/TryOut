@@ -433,12 +433,19 @@ class AdminController extends Controller
     {
         if ($redirect = $this->checkAdminAuth()) return $redirect;
 
+        @set_time_limit(240);
+        @ini_set('memory_limit', '512M');
+
         $request->validate([
-            'excel_file' => 'required|file|mimes:xlsx,xls,csv,txt',
+            'excel_file' => 'required|file|max:51200',
         ]);
 
         $file = $request->file('excel_file');
-        $extension = strtolower($file->getClientOriginalExtension());
+        $extension = strtolower((string) $file->getClientOriginalExtension());
+        if ($extension !== '' && !in_array($extension, ['xlsx', 'xls', 'csv', 'txt', 'ods'], true)) {
+            return back()->with('error', 'Format file tidak didukung. Unggah berkas Excel (.xlsx, .xls, .ods) atau .csv.');
+        }
+
         $data = TryoutDataStore::read();
         $package = collect($data['packages'] ?? [])->firstWhere('id', $packageId);
 
@@ -446,10 +453,45 @@ class AdminController extends Controller
         $existingCount = collect($data['questions'] ?? [])->where('package_id', $packageId)->count();
         $shouldRefine = $request->boolean('ai_refine', true);
         $allRows = [];
+        $allSheetsText = [];
+        $aiError = null;
 
         try {
-            if ($extension === 'csv' || $extension === 'txt') {
-                $rawContent = (string) file_get_contents($file->getRealPath());
+            $filePath = $file->getRealPath();
+            $rawPeek = (string) @file_get_contents($filePath, false, null, 0, 2048);
+
+            // Detect HTML tables saved with .xls extension (common Indonesian export format)
+            if (in_array($extension, ['xls', 'csv', 'txt'], true) && preg_match('/<(?:html|table|tr|tbody|!doctype)\b/i', $rawPeek)) {
+                $html = (string) @file_get_contents($filePath);
+                $dom = new \DOMDocument();
+                libxml_use_internal_errors(true);
+                @$dom->loadHTML('<?xml encoding="utf-8" ?>' . $html, LIBXML_NOERROR | LIBXML_NOWARNING);
+                libxml_clear_errors();
+                foreach ($dom->getElementsByTagName('tr') as $tr) {
+                    $rowCells = [];
+                    foreach ($tr->childNodes as $cell) {
+                        if ($cell instanceof \DOMElement && in_array(strtolower($cell->tagName), ['td', 'th'], true)) {
+                            $rowCells[] = trim(preg_replace('/\s+/', ' ', $cell->textContent));
+                        }
+                    }
+                    if (array_filter($rowCells, fn($c) => $c !== '')) {
+                        $allRows[] = $rowCells;
+                    }
+                }
+            } elseif ($extension === 'csv' || $extension === 'txt') {
+                $rawContent = (string) @file_get_contents($filePath);
+                // Strip UTF-8 / UTF-16 BOM and convert non-UTF-8 CSV (e.g. Windows-1252) cleanly
+                if (str_starts_with($rawContent, "\xFF\xFE")) {
+                    $rawContent = (string) @mb_convert_encoding(substr($rawContent, 2), 'UTF-8', 'UTF-16LE');
+                } elseif (str_starts_with($rawContent, "\xFE\xFF")) {
+                    $rawContent = (string) @mb_convert_encoding(substr($rawContent, 2), 'UTF-8', 'UTF-16BE');
+                } else {
+                    $rawContent = preg_replace('/^\xEF\xBB\xBF/', '', $rawContent);
+                    if (!mb_check_encoding($rawContent, 'UTF-8')) {
+                        $rawContent = (string) @mb_convert_encoding($rawContent, 'UTF-8', 'Windows-1252');
+                    }
+                }
+
                 $firstLine = strtok($rawContent, "\r\n") ?: '';
                 $delimiter = ',';
                 if (substr_count($firstLine, ';') > substr_count($firstLine, ',')) {
@@ -458,51 +500,74 @@ class AdminController extends Controller
                     $delimiter = "\t";
                 }
 
-                $handle = fopen($file->getRealPath(), 'r');
-                while (($row = fgetcsv($handle, 8192, $delimiter)) !== false) {
-                    if (array_filter($row, fn($c) => trim((string) $c) !== '')) {
-                        $allRows[] = $row;
+                $mem = fopen('php://temp', 'r+');
+                fwrite($mem, $rawContent);
+                rewind($mem);
+                while (($row = fgetcsv($mem, 16384, $delimiter)) !== false) {
+                    $cleanRow = array_map(fn($c) => trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) $c)), $row);
+                    if (array_filter($cleanRow, fn($c) => $c !== '')) {
+                        $allRows[] = $cleanRow;
                     }
                 }
-                fclose($handle);
+                fclose($mem);
             } else {
-                $spreadsheet = IOFactory::load($file->getRealPath());
-                $sheet = $spreadsheet->getActiveSheet();
-                $rawRows = $sheet->toArray(null, true, true, false);
-                foreach ($rawRows as $row) {
-                    if (array_filter($row, fn($c) => trim((string) $c) !== '')) {
-                        $allRows[] = $row;
+                $spreadsheet = IOFactory::load($filePath);
+                foreach ($spreadsheet->getAllSheets() as $sIdx => $sheet) {
+                    $sheetTitle = $sheet->getTitle();
+                    $rawRows = $sheet->toArray(null, true, true, false);
+                    $sheetNonEmpty = [];
+                    foreach ($rawRows as $row) {
+                        $cleanRow = array_map(fn($c) => trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) $c)), $row);
+                        if (array_filter($cleanRow, fn($c) => $c !== '')) {
+                            $sheetNonEmpty[] = $cleanRow;
+                        }
+                    }
+                    if ($sIdx === 0 || empty($allRows)) {
+                        $allRows = $sheetNonEmpty;
+                    }
+                    if (!empty($sheetNonEmpty)) {
+                        $allSheetsText[] = "=== Sheet: {$sheetTitle} ===";
+                        foreach ($sheetNonEmpty as $r) {
+                            $allSheetsText[] = implode(' | ', $r);
+                        }
                     }
                 }
             }
 
-            // Detect header mapping dynamically if present, else fallback to standard columns
-            $colMap = $this->detectSpreadsheetColumnMap($allRows[0] ?? []);
-            $dataRows = $colMap['has_header'] ? array_slice($allRows, 1) : $allRows;
+            // Detect header row cleanly across first 5 rows (skipping decorative title rows)
+            $colMap = $this->detectSpreadsheetColumnMap($allRows);
+            $dataRows = $colMap['has_header'] ? array_slice($allRows, $colMap['header_row_index'] + 1) : $allRows;
 
-            foreach ($dataRows as $row) {
-                $parsed = $this->parseMappedRowToQuestion($row, $colMap, $packageId, $existingCount + count($importedQuestions) + 1);
-                if ($parsed) {
-                    $importedQuestions[] = $parsed;
+            // Only run structured positional parsing when header was found OR row explicitly looks like template columns
+            $canParseStructured = $colMap['has_header']
+                || (!empty($dataRows) && in_array(strtolower(trim((string) ($dataRows[0][1] ?? ''))), ['pg', 'mcma', 'tf', 'matrix_tf'], true));
+
+            if ($canParseStructured) {
+                foreach ($dataRows as $row) {
+                    $parsed = $this->parseMappedRowToQuestion($row, $colMap, $packageId, $existingCount + count($importedQuestions) + 1);
+                    if ($parsed) {
+                        $importedQuestions[] = $parsed;
+                    }
                 }
             }
 
             $usedAiExtract = false;
-            // Fallback to Gemini AI if spreadsheet layout didn't match standard template (or custom format)
-            if (empty($importedQuestions) && !empty($allRows) && AiQuestionService::hasApiKey()) {
-                $tableLines = [];
-                foreach ($allRows as $r) {
-                    $tableLines[] = implode(' | ', array_map(fn($v) => trim((string) $v), $r));
+            // Fallback to Gemini AI whenever spreadsheet layout is custom/unstructured (or structured parse found nothing)
+            if (empty($importedQuestions) && (!empty($allRows) || !empty($allSheetsText)) && AiQuestionService::hasApiKey()) {
+                if (empty($allSheetsText)) {
+                    foreach ($allRows as $r) {
+                        $allSheetsText[] = implode(' | ', array_map(fn($v) => trim((string) $v), $r));
+                    }
                 }
                 $aiResult = AiQuestionService::extractQuestionsFromTextWithAi(
-                    implode("\n", $tableLines),
+                    implode("\n", $allSheetsText),
                     'Excel / CSV',
                     $package['title'] ?? ''
                 );
                 if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
                     $usedAiExtract = true;
                     foreach ($aiResult['questions'] as $aq) {
-                        $importedQuestions[] = [
+                        $qItem = [
                             'id' => uniqid('q_' . ($aq['type'] ?? 'pg') . '_'),
                             'package_id' => $packageId,
                             'type' => $aq['type'] ?? 'pg',
@@ -513,7 +578,13 @@ class AdminController extends Controller
                             'explanation' => $aq['explanation'] ?? 'Pembahasan dari ekstraksi AI Excel.',
                             'created_at' => date('Y-m-d H:i:s'),
                         ];
+                        if (!empty($aq['statements'])) {
+                            $qItem['statements'] = $aq['statements'];
+                        }
+                        $importedQuestions[] = $qItem;
                     }
+                } else {
+                    $aiError = $aiResult['error'] ?? null;
                 }
             }
 
@@ -525,15 +596,21 @@ class AdminController extends Controller
                         $iq['text'] = $refinedList[$idx]['text'] ?? $iq['text'];
                         $iq['options'] = !empty($refinedList[$idx]['options']) ? $refinedList[$idx]['options'] : $iq['options'];
                         $iq['explanation'] = $refinedList[$idx]['explanation'] ?? $iq['explanation'];
+                        if (!empty($refinedList[$idx]['statements'])) {
+                            $iq['statements'] = $refinedList[$idx]['statements'];
+                        }
                     }
                 }
                 unset($iq);
             }
-        } catch (\Exception $e) {
-            return back()->with('error', 'Gagal memproses file Excel: ' . $e->getMessage());
+        } catch (\Throwable $e) {
+            return back()->with('error', 'Gagal memproses file Excel/CSV: ' . $e->getMessage());
         }
 
         if (empty($importedQuestions)) {
+            if ($aiError) {
+                return back()->with('error', 'Gagal membaca file Excel/CSV melalui AI (' . $aiError . '). Pastikan kolom berisi soal yang jelas atau gunakan template resmi.');
+            }
             return back()->with('error', 'Tidak ada soal valid yang ditemukan dalam file Excel/CSV ini.');
         }
 
@@ -545,21 +622,14 @@ class AdminController extends Controller
     }
 
     /**
-     * Detect column indices dynamically from Excel/CSV header row, falling back to template indices.
+     * Detect column indices dynamically across the first 5 non-empty Excel/CSV rows,
+     * avoiding decorative sheet title banners while falling back to template indices.
      */
-    protected function detectSpreadsheetColumnMap(array $firstRow): array
+    protected function detectSpreadsheetColumnMap(array $rows): array
     {
-        $norm = array_map(fn($h) => strtolower(trim((string) $h)), $firstRow);
-        $joined = implode(' ', $norm);
-        $hasHeader = count($firstRow) >= 2 && (
-            str_contains($joined, 'soal')
-            || str_contains($joined, 'pertanyaan')
-            || str_contains($joined, 'kunci')
-            || str_contains($joined, 'opsi')
-        );
-
-        $map = [
-            'has_header' => $hasHeader,
+        $defaultMap = [
+            'has_header' => false,
+            'header_row_index' => 0,
             'type' => 1,
             'text' => 2,
             'a' => 3,
@@ -571,45 +641,59 @@ class AdminController extends Controller
             'explanation' => 9,
         ];
 
-        if (!$hasHeader) {
-            return $map;
-        }
+        $scanLimit = min(5, count($rows));
+        for ($rIdx = 0; $rIdx < $scanLimit; $rIdx++) {
+            $candidateRow = is_array($rows[$rIdx] ?? null) ? $rows[$rIdx] : [];
+            $norm = array_map(fn($h) => strtolower(trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) $h))), $candidateRow);
+            $nonEmptyCount = count(array_filter($norm, fn($v) => $v !== ''));
+            if ($nonEmptyCount < 2) {
+                continue;
+            }
 
-        // Reset optional fields to null when header row dictates custom column order
-        $map['type'] = null;
-        $map['text'] = null;
-        $map['a'] = null;
-        $map['b'] = null;
-        $map['c'] = null;
-        $map['d'] = null;
-        $map['e'] = null;
-        $map['key'] = null;
-        $map['explanation'] = null;
+            $tempMap = [
+                'type' => null,
+                'text' => null,
+                'a' => null,
+                'b' => null,
+                'c' => null,
+                'd' => null,
+                'e' => null,
+                'key' => null,
+                'explanation' => null,
+            ];
 
-        foreach ($norm as $idx => $h) {
-            if ($h === '') continue;
-            if (str_contains($h, 'tipe') || str_contains($h, 'type') || str_contains($h, 'jenis')) {
-                $map['type'] = $idx;
-            } elseif (str_contains($h, 'soal') || str_contains($h, 'pertanyaan') || str_contains($h, 'teks') || str_contains($h, 'question')) {
-                $map['text'] = $idx;
-            } elseif ($h === 'a' || str_contains($h, 'opsi a') || str_contains($h, 'pilihan a')) {
-                $map['a'] = $idx;
-            } elseif ($h === 'b' || str_contains($h, 'opsi b') || str_contains($h, 'pilihan b')) {
-                $map['b'] = $idx;
-            } elseif ($h === 'c' || str_contains($h, 'opsi c') || str_contains($h, 'pilihan c')) {
-                $map['c'] = $idx;
-            } elseif ($h === 'd' || str_contains($h, 'opsi d') || str_contains($h, 'pilihan d')) {
-                $map['d'] = $idx;
-            } elseif ($h === 'e' || str_contains($h, 'opsi e') || str_contains($h, 'pilihan e')) {
-                $map['e'] = $idx;
-            } elseif (str_contains($h, 'kunci') || str_contains($h, 'jawaban') || str_contains($h, 'key')) {
-                $map['key'] = $idx;
-            } elseif (str_contains($h, 'pembahasan') || str_contains($h, 'penjelasan') || str_contains($h, 'solusi')) {
-                $map['explanation'] = $idx;
+            $matchedCols = 0;
+            foreach ($norm as $idx => $h) {
+                if ($h === '') continue;
+                if (str_contains($h, 'tipe') || str_contains($h, 'type') || str_contains($h, 'jenis')) {
+                    if ($tempMap['type'] === null) { $tempMap['type'] = $idx; $matchedCols++; }
+                } elseif ($h === 'soal' || $h === 'pertanyaan' || $h === 'question' || str_contains($h, 'pertanyaan') || str_contains($h, 'teks soal') || str_contains($h, 'isi soal') || preg_match('/\bsoal\b/i', $h)) {
+                    if ($tempMap['text'] === null) { $tempMap['text'] = $idx; $matchedCols++; }
+                } elseif ($h === 'a' || str_contains($h, 'opsi a') || str_contains($h, 'pilihan a')) {
+                    if ($tempMap['a'] === null) { $tempMap['a'] = $idx; $matchedCols++; }
+                } elseif ($h === 'b' || str_contains($h, 'opsi b') || str_contains($h, 'pilihan b')) {
+                    if ($tempMap['b'] === null) { $tempMap['b'] = $idx; $matchedCols++; }
+                } elseif ($h === 'c' || str_contains($h, 'opsi c') || str_contains($h, 'pilihan c')) {
+                    if ($tempMap['c'] === null) { $tempMap['c'] = $idx; $matchedCols++; }
+                } elseif ($h === 'd' || str_contains($h, 'opsi d') || str_contains($h, 'pilihan d')) {
+                    if ($tempMap['d'] === null) { $tempMap['d'] = $idx; $matchedCols++; }
+                } elseif ($h === 'e' || str_contains($h, 'opsi e') || str_contains($h, 'pilihan e')) {
+                    if ($tempMap['e'] === null) { $tempMap['e'] = $idx; $matchedCols++; }
+                } elseif (str_contains($h, 'kunci') || str_contains($h, 'jawaban') || str_contains($h, 'key')) {
+                    if ($tempMap['key'] === null) { $tempMap['key'] = $idx; $matchedCols++; }
+                } elseif (str_contains($h, 'pembahasan') || str_contains($h, 'penjelasan') || str_contains($h, 'solusi')) {
+                    if ($tempMap['explanation'] === null) { $tempMap['explanation'] = $idx; $matchedCols++; }
+                }
+            }
+
+            if ($tempMap['text'] !== null && $matchedCols >= 2) {
+                $tempMap['has_header'] = true;
+                $tempMap['header_row_index'] = $rIdx;
+                return $tempMap;
             }
         }
 
-        return $map;
+        return $defaultMap;
     }
 
     protected function parseMappedRowToQuestion(array $row, array $colMap, string $packageId, int $number): ?array
@@ -738,30 +822,34 @@ class AdminController extends Controller
         $data = TryoutDataStore::read();
         $package = collect($data['packages'] ?? [])->firstWhere('id', $packageId);
 
-        // 1. Run local structured extraction first (handles 1-col, 2-col, inline options, images)
-        $extraction = PdfQuestionExtractor::extract($pdfPath, $packageId);
-        $parsedQuestions = $extraction['questions'] ?? [];
-        $extractedImages = $extraction['images'] ?? [];
-        $rawText = (string) ($extraction['raw_text'] ?? '');
-        $isScannedLikely = (bool) ($extraction['is_scanned_likely'] ?? false);
+        try {
+            // 1. Run local structured extraction first (handles 1-col, 2-col, inline options, images)
+            $extraction = PdfQuestionExtractor::extract($pdfPath, $packageId);
+            $parsedQuestions = $extraction['questions'] ?? [];
+            $extractedImages = $extraction['images'] ?? [];
+            $rawText = (string) ($extraction['raw_text'] ?? '');
+            $isScannedLikely = (bool) ($extraction['is_scanned_likely'] ?? false);
 
-        $usedAiPdf = false;
-        $aiError = null;
+            $usedAiPdf = false;
+            $aiError = null;
 
-        // 2. Use Gemini AI Multimodal when configured (especially crucial for scanned/complex PDFs or when requested)
-        $shouldUseAi = AiQuestionService::hasApiKey()
-            && ($request->boolean('use_ai_pdf', true) || empty($parsedQuestions) || $isScannedLikely);
+            // 2. Use Gemini AI Multimodal when configured (especially crucial for scanned/complex PDFs or when requested)
+            $shouldUseAi = AiQuestionService::hasApiKey()
+                && ($request->boolean('use_ai_pdf', true) || empty($parsedQuestions) || $isScannedLikely);
 
-        if ($shouldUseAi) {
-            $aiResult = AiQuestionService::extractQuestionsFromPdfWithAi($pdfPath, $rawText, $package['title'] ?? '', $extractedImages);
-            if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
-                $parsedQuestions = $aiResult['questions'];
-                $usedAiPdf = true;
+            if ($shouldUseAi) {
+                $aiResult = AiQuestionService::extractQuestionsFromPdfWithAi($pdfPath, $rawText, $package['title'] ?? '', $extractedImages);
+                if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
+                    $parsedQuestions = $aiResult['questions'];
+                    $usedAiPdf = true;
 
-                $this->assignExtractedImages($parsedQuestions, $extractedImages, true);
-            } else {
-                $aiError = $aiResult['error'] ?? null;
+                    $this->assignExtractedImages($parsedQuestions, $extractedImages, true);
+                } else {
+                    $aiError = $aiResult['error'] ?? null;
+                }
             }
+        } catch (\Throwable $e) {
+            return back()->with('error', 'Terjadi kendala saat memproses berkas PDF (' . $e->getMessage() . '). Pastikan file PDF tidak rusak atau terenkripsi password.');
         }
 
         if (empty($parsedQuestions)) {
@@ -817,51 +905,55 @@ class AdminController extends Controller
         $data = TryoutDataStore::read();
         $package = collect($data['packages'] ?? [])->firstWhere('id', $packageId);
 
-        $extraction = DocxQuestionExtractor::extract($wordPath, $packageId);
-        $parsedQuestions = $extraction['questions'] ?? [];
-        $extractedImages = $extraction['images'] ?? [];
-        $rawText = (string) ($extraction['raw_text'] ?? '');
-        $imagePaths = array_values(array_filter(array_column($extractedImages, 'path')));
+        try {
+            $extraction = DocxQuestionExtractor::extract($wordPath, $packageId);
+            $parsedQuestions = $extraction['questions'] ?? [];
+            $extractedImages = $extraction['images'] ?? [];
+            $rawText = (string) ($extraction['raw_text'] ?? '');
+            $imagePaths = array_values(array_filter(array_column($extractedImages, 'path')));
 
-        $usedAiWord = false;
-        $aiError = null;
-        $hasContent = trim($rawText) !== '' || !empty($imagePaths);
+            $usedAiWord = false;
+            $aiError = null;
+            $hasContent = trim($rawText) !== '' || !empty($imagePaths);
 
-        $localQuestions = $parsedQuestions;
-        if (AiQuestionService::hasApiKey() && $hasContent && (empty($parsedQuestions) || !empty($imagePaths) || $request->boolean('use_ai_word', true))) {
-            $aiResult = AiQuestionService::extractQuestionsFromDocumentWithAi(
-                $rawText,
-                $imagePaths,
-                'Word (.' . ($ext ?: 'docx') . ')',
-                $package['title'] ?? ''
-            );
-            if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
-                // Preserve exact DOCX XML image mappings from local extraction when available by matching question number
-                $localImgByNum = [];
-                foreach ($localQuestions as $lq) {
-                    if (!empty($lq['image'])) {
-                        $localImgByNum[(int) ($lq['number'] ?? 0)] = [
-                            'url' => $lq['image'],
-                            'index' => $lq['image_index'] ?? null,
-                        ];
+            $localQuestions = $parsedQuestions;
+            if (AiQuestionService::hasApiKey() && $hasContent && (empty($parsedQuestions) || !empty($imagePaths) || $request->boolean('use_ai_word', true))) {
+                $aiResult = AiQuestionService::extractQuestionsFromDocumentWithAi(
+                    $rawText,
+                    $imagePaths,
+                    'Word (.' . ($ext ?: 'docx') . ')',
+                    $package['title'] ?? ''
+                );
+                if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
+                    // Preserve exact DOCX XML image mappings from local extraction when available by matching question number
+                    $localImgByNum = [];
+                    foreach ($localQuestions as $lq) {
+                        if (!empty($lq['image'])) {
+                            $localImgByNum[(int) ($lq['number'] ?? 0)] = [
+                                'url' => $lq['image'],
+                                'index' => $lq['image_index'] ?? null,
+                            ];
+                        }
                     }
-                }
-                $parsedQuestions = $aiResult['questions'];
-                $usedAiWord = true;
-                foreach ($parsedQuestions as &$pq) {
-                    $qNum = (int) ($pq['number'] ?? 0);
-                    if (empty($pq['image']) && $qNum > 0 && isset($localImgByNum[$qNum])) {
-                        $pq['image'] = $localImgByNum[$qNum]['url'];
-                        $pq['image_index'] = $localImgByNum[$qNum]['index'];
-                        $pq['has_diagram'] = true;
+                    $parsedQuestions = $aiResult['questions'];
+                    $usedAiWord = true;
+                    foreach ($parsedQuestions as &$pq) {
+                        $qNum = (int) ($pq['number'] ?? 0);
+                        if (empty($pq['image']) && $qNum > 0 && isset($localImgByNum[$qNum])) {
+                            $pq['image'] = $localImgByNum[$qNum]['url'];
+                            $pq['image_index'] = $localImgByNum[$qNum]['index'];
+                            $pq['has_diagram'] = true;
+                        }
                     }
-                }
-                unset($pq);
+                    unset($pq);
 
-                $this->assignExtractedImages($parsedQuestions, $extractedImages, true);
-            } else {
-                $aiError = $aiResult['error'] ?? null;
+                    $this->assignExtractedImages($parsedQuestions, $extractedImages, true);
+                } else {
+                    $aiError = $aiResult['error'] ?? null;
+                }
             }
+        } catch (\Throwable $e) {
+            return back()->with('error', 'Terjadi kendala saat memproses berkas Word (' . $e->getMessage() . '). Pastikan file .doc/.docx valid dan tidak terenkripsi.');
         }
 
         if (empty($parsedQuestions)) {

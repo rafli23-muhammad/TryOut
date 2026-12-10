@@ -834,7 +834,7 @@ class AiQuestionService
                 . "2. Pertahankan panah '→' bila sudah ada atau format langkah pembahasan dengan rapi.\n"
                 . "3. Jika explanation masih generik ('Pembahasan hasil ekstraksi berkas PDF.' atau 'Pembahasan belum tersedia.'), tuliskan pembahasan singkat yang jelas dan benar sesuai kunci jawaban.\n"
                 . "Kembalikan JSON valid: {\"questions\":[{\"index\":0,\"text\":\"...\",\"options\":{\"A\":\"...\"},\"explanation\":\"...\"}]}\n\n"
-                . json_encode($chunk, JSON_UNESCAPED_UNICODE);
+                . json_encode($chunk, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
             $batchPayloads[] = [['text' => $prompt]];
         }
 
@@ -881,6 +881,29 @@ class AiQuestionService
         return $res;
     }
 
+    protected static function sanitizeUtf8(string $text): string
+    {
+        if ($text === '') {
+            return '';
+        }
+        $clean = @mb_convert_encoding($text, 'UTF-8', 'UTF-8');
+        if (!is_string($clean)) {
+            $clean = @iconv('UTF-8', 'UTF-8//IGNORE', $text) ?: '';
+        }
+        return preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $clean) ?? '';
+    }
+
+    protected static function sanitizeParts(array $parts): array
+    {
+        foreach ($parts as &$part) {
+            if (isset($part['text']) && is_string($part['text'])) {
+                $part['text'] = self::sanitizeUtf8($part['text']);
+            }
+        }
+        unset($part);
+        return $parts;
+    }
+
     /**
      * Execute multiple Gemini prompts concurrently using Http::pool, with per-item model fallback on errors.
      */
@@ -888,6 +911,9 @@ class AiQuestionService
     {
         if (empty($partsList)) {
             return [];
+        }
+        foreach ($partsList as $k => $p) {
+            $partsList[$k] = self::sanitizeParts($p);
         }
         if (count($partsList) === 1) {
             return [self::callGemini($apiKey, $partsList[0], $timeoutSeconds)];
@@ -951,6 +977,7 @@ class AiQuestionService
      */
     protected static function callGemini(string $apiKey, array $parts, int $timeoutSeconds = 60): array
     {
+        $parts = self::sanitizeParts($parts);
         $configured = trim((string) env('GEMINI_MODEL', ''));
         $models = array_values(array_unique(array_filter(array_merge(
             [$configured, self::DEFAULT_MODEL],
