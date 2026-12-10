@@ -490,8 +490,8 @@ class PdfQuestionExtractor
                 continue;
             }
 
-            // Detect trailing "KUNCI JAWABAN" standalone section at the bottom of the PDF
-            if (!empty($questions) && preg_match('/^(?:KUNCI\s+JAWABAN(?:\s+DAN\s+PEMBAHASAN)?|PEMBAHASAN\s+SOAL|ANSWER\s+KEY)\s*:?$/i', $trimmed)) {
+            // Detect trailing "KUNCI JAWABAN" or standalone "PEMBAHASAN" section at the bottom of the PDF
+            if (!empty($questions) && preg_match('/^(?:KUNCI\s+JAWABAN(?:\s+DAN\s+PEMBAHASAN)?|PEMBAHASAN(?:\s+SOAL)?|ANSWER\s+KEY)\s*:?$/i', $trimmed)) {
                 if ($currentQ && !empty($currentQ['text'])) {
                     $questions[] = self::finalizeQuestion($currentQ, $packageId);
                     $currentQ = null;
@@ -501,20 +501,38 @@ class PdfQuestionExtractor
             }
 
             if ($inAnswerKeySection) {
-                // Parse entries like "1. B", "1) A", "No. 1: C", "1. B (Pembahasan...)"
-                if (preg_match('/^(?:No\.?\s*|Soal\s*)?(\d+)[\.\)\:\s]+([A-Ea-e]|Benar|Salah)\b(.*)$/i', $trimmed, $ak)) {
+                // Parse entries like "1. Kunci jawaban : B", "3. Kunci jawaban : (A) Benar, (B) Benar, (C) Salah", "1. B"
+                if (preg_match('/^(?:No\.?\s*|Soal\s*)?(\d{1,3})[\.\)\:\s]+(?:Kunci(?:\s*jawaban)?|Jawaban)\s*[:=]\s*(.+)$/i', $trimmed, $akRich)) {
+                    $qNum = (int) $akRich[1];
+                    $rawKeyStr = trim($akRich[2]);
+                    $parsedKey = $rawKeyStr;
+                    if (preg_match('/^([A-Ea-e])\b/', $rawKeyStr, $km)) {
+                        $parsedKey = strtoupper($km[1]);
+                    }
+                    $trailingKeys[$qNum] = [
+                        'answer' => $parsedKey,
+                        'explanation' => '',
+                    ];
+                    $currentSection = 'trailing_key_' . $qNum;
+                } elseif (preg_match('/^(?:No\.?\s*|Soal\s*)?(\d+)[\.\)\:\s]+([A-Ea-e]|Benar|Salah)\b(.*)$/i', $trimmed, $ak)) {
                     $qNum = (int) $ak[1];
                     $val = strlen($ak[2]) === 1 ? strtoupper($ak[2]) : ucfirst(strtolower($ak[2]));
                     $trailingKeys[$qNum] = [
                         'answer' => $val,
                         'explanation' => trim($ak[3], " .:-"),
                     ];
+                    $currentSection = 'trailing_key_' . $qNum;
                 } elseif (preg_match_all('/(\d+)[\.\)\:\s]+([A-Ea-e])\b/i', $trimmed, $allMatches, PREG_SET_ORDER)) {
                     foreach ($allMatches as $ak) {
                         $trailingKeys[(int) $ak[1]] = [
                             'answer' => strtoupper($ak[2]),
                             'explanation' => '',
                         ];
+                    }
+                } elseif (str_starts_with($currentSection, 'trailing_key_')) {
+                    $tkNum = (int) substr($currentSection, 13);
+                    if (isset($trailingKeys[$tkNum])) {
+                        $trailingKeys[$tkNum]['explanation'] = trim($trailingKeys[$tkNum]['explanation'] . "\n" . $trimmed);
                     }
                 }
                 continue;

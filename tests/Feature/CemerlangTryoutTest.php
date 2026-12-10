@@ -2303,6 +2303,158 @@ class CemerlangTryoutTest extends TestCase
         $afterCount = collect(TryoutDataStore::read()['questions'])->where('package_id', 'pkg_utbk_2026')->count();
         $this->assertEquals(30, $afterCount - $beforeCount);
     }
+
+    public function test_paket1_style_pdf_separates_pembahasan_pages_and_extracts_all_30_with_exact_keys(): void
+    {
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestPaket1Key');
+
+        // 1. Unit verification of trailing Pembahasan detector, parser, MCMA (2) dan (3) keys, & Matrix (A) Benar keys
+        $pageTexts = [
+            "BIMBINGAN BELAJAR CEMERLANG\nPAKET 1\n1. Soal satu?\nA. 1\nB. 2\n5. Paket bantuan",
+            "BIMBINGAN BELAJAR CEMERLANG\n☐ Total berat 5.100 g\n☐ Berat biskuit 0,5 kg\n☐ Gula merah",
+            "9. Kubus 12 m3",
+            "14. Kotak 48 kubus satuan",
+            "18. Misalkan p = 4 - 1/2",
+            "24. Dina les melukis",
+            "29. Anak usia 10-12 tahun\n30. Kebutuhan harian protein",
+            "BIMBINGAN BELAJAR CEMERLANG\nPEMBAHASAN\n1. Kunci jawaban : B\n50% : 5 + 3 x 0,4 + 1/2 = 1 4/5\n3. Kunci jawaban : (A) Benar, (B) Benar, (C) Salah\nTotal jus mangga = 30 liter\n5. Kunci jawaban : (2) dan (3)\nTotal isi paket = 6300 g",
+            "BIMBINGAN BELAJAR CEMERLANG\n14. Kunci jawaban : (1) dan (2)\nVolume kotak (1) dan (2) = 48 cm3\n29. Kunci jawaban : (2) dan (3)\nIkan tongkol 55 g, Kacang tanah 65 g",
+        ];
+
+        $detectedPage = \App\Services\AiQuestionService::detectTrailingAnswerKeyStartPage($pageTexts);
+        $this->assertEquals(8, $detectedPage);
+
+        $trailingKeys = \App\Services\AiQuestionService::parseTrailingAnswerKeysFromText($pageTexts[7] . "\n" . $pageTexts[8]);
+        $this->assertEquals('B', $trailingKeys[1]['raw_key']);
+        $this->assertEquals('(2) dan (3)', $trailingKeys[5]['raw_key']);
+        $this->assertEquals('(1) dan (2)', $trailingKeys[14]['raw_key']);
+        $this->assertStringContainsString('Total isi paket = 6300 g', $trailingKeys[5]['explanation']);
+
+        // 2. Build a real 12-page PDF (Pages 1-7 Questions 1..30, Pages 8-12 PEMBAHASAN) to verify extractLargePdfInPageChunks
+        $pdfPath = tempnam(sys_get_temp_dir(), 'paket1_12p_') . '.pdf';
+        $pageLines = [
+            1 => ['PAKET 1', '1. 50% : 5 = ... A. 1 B. 2', '2. Pulpen ... A. 1 B. 2', '3. Jus mangga', '4. Dadu', '5. Paket bantuan'],
+            2 => ['☐ Total 5.100 g', '☐ Biskuit 0,5 kg', '☐ Gula merah', '6. Kantin', '7. Pohon', '8. Kebun'],
+            3 => ['9. Akuarium', '10. Wonosobo', '11. Aldi', '12. Buah', '13. Pekebun'],
+            4 => ['14. Kotak kubus', '15. Taman satwa', '16. Pita', '17. Pramuka'],
+            5 => ['18. Nilai p-2q', '19. Pizza', '20. Keliling', '21. Buku tulis', '22. Lomba lari', '23. Belah ketupat'],
+            6 => ['24. Dina melukis', '25. Parkir', '26. Motor', '27. Buku Sari', '28. Tebal buku'],
+            7 => ['29. Protein 250g', '30. Lemak harian'],
+            8 => ['PEMBAHASAN', '1. Kunci jawaban : B', '50% / 5 + 1.2 + 0.5 = 1.8', '3. Kunci jawaban : (A) Benar, (B) Benar, (C) Salah', 'Total jus mangga = 30 liter.', '5. Kunci jawaban : (2) dan (3)', 'Berat total = 6300 gram.'],
+            9 => ['6. Kunci jawaban : (A) Salah, (B) Benar, (C) Benar', '100 siswa.', '8. Kunci jawaban : D', 'Luas 3,8 ha.'],
+            10 => ['14. Kunci jawaban : (1) dan (2)', 'Volume kotak 48 cm3.'],
+            11 => ['24. Kunci jawaban : C', 'Tiba pukul 10.20.', '29. Kunci jawaban : (2) dan (3)', 'Tongkol 55g dan kacang tanah 65g.'],
+            12 => ['30. Kunci jawaban : (A) Benar, (B) Benar, (C) Salah', 'Protein lele 76g, lemak keju 64g, protein ayam 72g.'],
+        ];
+        // Generate minimal valid 12-page PDF
+        $objs = [];
+        $pageObjIds = [];
+        $nextId = 4;
+        for ($p = 1; $p <= 12; $p++) {
+            $stream = "BT /F1 11 Tf 40 760 Td ";
+            foreach ($pageLines[$p] as $lIdx => $txtLine) {
+                $esc = str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], $txtLine);
+                $stream .= ($lIdx === 0 ? '' : '0 -18 Td ') . "({$esc}) Tj ";
+            }
+            $stream .= "ET";
+            $cId = $nextId++;
+            $pId = $nextId++;
+            $pageObjIds[] = $pId;
+            $objs[$cId] = "<< /Length " . strlen($stream) . " >>\nstream\n{$stream}\nendstream";
+            $objs[$pId] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents {$cId} 0 R >>";
+        }
+        $kidsStr = implode(' ', array_map(fn($id) => "{$id} 0 R", $pageObjIds));
+        $objs[1] = "<< /Type /Catalog /Pages 2 0 R >>";
+        $objs[2] = "<< /Type /Pages /Kids [{$kidsStr}] /Count 12 >>";
+        $objs[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+        ksort($objs);
+        $pdfRaw = "%PDF-1.4\n";
+        $offsets = [];
+        foreach ($objs as $id => $body) {
+            $offsets[$id] = strlen($pdfRaw);
+            $pdfRaw .= "{$id} 0 obj\n{$body}\nendobj\n";
+        }
+        $xrefPos = strlen($pdfRaw);
+        $maxId = max(array_keys($objs));
+        $pdfRaw .= "xref\n0 " . ($maxId + 1) . "\n0000000000 65535 f \n";
+        for ($id = 1; $id <= $maxId; $id++) {
+            $pdfRaw .= sprintf("%010d 00000 n \n", $offsets[$id]);
+        }
+        $pdfRaw .= "trailer\n<< /Size " . ($maxId + 1) . " /Root 1 0 R >>\nstartxref\n{$xrefPos}\n%%EOF";
+        file_put_contents($pdfPath, $pdfRaw);
+
+        // Build mock chunks ONLY for Pages 1-7 (3 chunks: 1-3, 3-5, 5-7 -> 30 questions total!)
+        $makeRange = function (int $from, int $to): array {
+            $out = [];
+            for ($n = $from; $n <= $to; $n++) {
+                if (in_array($n, [5, 14, 29], true)) {
+                    $out[] = [
+                        'number' => $n,
+                        'page' => $n === 5 ? 2 : ($n === 14 ? 4 : 7),
+                        'type' => 'mcma',
+                        'text' => "Soal MCMA nomor {$n}?",
+                        'options' => ['A' => 'Pilihan 1', 'B' => 'Pilihan 2', 'C' => 'Pilihan 3'],
+                        'correct_answer' => ['A'], // purposely default before merging official trailingKeys!
+                    ];
+                } elseif (in_array($n, [3, 6, 7, 11, 13, 15, 26, 28, 30], true)) {
+                    $out[] = [
+                        'number' => $n,
+                        'page' => $n <= 7 ? 2 : ($n <= 15 ? 4 : 7),
+                        'type' => 'matrix_tf',
+                        'text' => "Soal Matrix TF nomor {$n}:",
+                        'statements' => ["Pernyataan {$n}A", "Pernyataan {$n}B", "Pernyataan {$n}C"],
+                        'correct_answer' => ['0' => 'Benar', '1' => 'Benar', '2' => 'Benar'],
+                    ];
+                } else {
+                    $out[] = [
+                        'number' => $n,
+                        'page' => (int) ceil($n / 4),
+                        'type' => 'pg',
+                        'text' => "Soal PG nomor {$n}?",
+                        'options' => ['A' => '1', 'B' => '2', 'C' => '3', 'D' => '4'],
+                        'correct_answer' => 'A',
+                    ];
+                }
+            }
+            return $out;
+        };
+
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::sequence()
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 13, 'questions' => $makeRange(1, 13)])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 23, 'questions' => $makeRange(13, 23)])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 30, 'questions' => $makeRange(18, 30)])]]]]]], 200),
+        ]);
+
+        $rawAll = implode("\n", array_map(fn($p) => implode("\n", $p), $pageLines));
+        $extracted = \App\Services\AiQuestionService::extractQuestionsFromPdfWithAi($pdfPath, $rawAll, 'PAKET 1', []);
+        @unlink($pdfPath);
+
+        $this->assertTrue($extracted['success']);
+        $this->assertCount(30, $extracted['questions']);
+        $this->assertEquals(range(1, 30), array_column($extracted['questions'], 'number'));
+        // Only 3 PDF chunks (Pages 1-3, 3-5, 5-7) should be called, skipping Pages 8-12 PEMBAHASAN
+        \Illuminate\Support\Facades\Http::assertSentCount(3);
+
+        // Verify trailing official keys & Pembahasan merged accurately:
+        $q3 = $extracted['questions'][2];
+        $this->assertEquals('matrix_tf', $q3['type']);
+        $this->assertEquals(['0' => 'Benar', '1' => 'Benar', '2' => 'Salah'], $q3['correct_answer']);
+        $this->assertStringContainsString('Total jus mangga = 30 liter.', $q3['explanation']);
+
+        $q5 = $extracted['questions'][4];
+        $this->assertEquals('mcma', $q5['type']);
+        $this->assertEquals(['B', 'C'], $q5['correct_answer']);
+        $this->assertStringContainsString('Berat total = 6300 gram.', $q5['explanation']);
+
+        $q14 = $extracted['questions'][13];
+        $this->assertEquals('mcma', $q14['type']);
+        $this->assertEquals(['A', 'B'], $q14['correct_answer']);
+
+        $q30 = $extracted['questions'][29];
+        $this->assertEquals('matrix_tf', $q30['type']);
+        $this->assertEquals(['0' => 'Benar', '1' => 'Benar', '2' => 'Salah'], $q30['correct_answer']);
+    }
 }
 
 

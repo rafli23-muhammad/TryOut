@@ -151,11 +151,15 @@ class AiQuestionService
         $letters = [];
         foreach ($items as $it) {
             $trimmed = strtoupper(trim((string) $it));
-            if (preg_match('/^([A-E])(?:[\.\)\s]|$)/', $trimmed, $m)) {
+            $let = null;
+            if (preg_match('/^\(?([A-E])\)?(?:[\.\)\s]|$)/', $trimmed, $m)) {
                 $let = $m[1];
-                if ((empty($validKeys) || in_array($let, $validKeys, true)) && !in_array($let, $letters, true)) {
-                    $letters[] = $let;
-                }
+            } elseif (preg_match('/^\(?([1-5])\)?(?:[\.\)\s]|$)/', $trimmed, $m)) {
+                // Support Indonesian MCMA numeric keys e.g. "(2) dan (3)" -> ['B', 'C']
+                $let = chr(64 + (int) $m[1]);
+            }
+            if ($let !== null && (empty($validKeys) || in_array($let, $validKeys, true)) && !in_array($let, $letters, true)) {
+                $letters[] = $let;
             }
         }
         return $letters;
@@ -326,14 +330,28 @@ class AiQuestionService
                 $options = $statements;
                 $normMatrix = [];
                 $arrCorrect = [];
+                $letterMap = [];
                 if (is_array($rawCorrect)) {
+                    foreach ($rawCorrect as $rk => $rv) {
+                        if (is_string($rk) && preg_match('/^\(?([A-Za-z])\)?$/', trim($rk), $lm)) {
+                            $letterMap[strtoupper($lm[1])] = $rv;
+                        }
+                    }
                     $arrCorrect = array_values($rawCorrect);
                 } elseif (is_string($rawCorrect) && trim($rawCorrect) !== '') {
-                    $arrCorrect = preg_split('/\s*[,;]\s*/', trim($rawCorrect)) ?: [];
+                    $strRaw = trim($rawCorrect);
+                    if (preg_match_all('/\(([A-Za-z])\)\s*(Benar|Salah|Ya|Tidak|Sesuai|Tidak\s+Sesuai|B|S)/i', $strRaw, $lmAll, PREG_SET_ORDER)) {
+                        foreach ($lmAll as $lMatch) {
+                            $letterMap[strtoupper($lMatch[1])] = $lMatch[2];
+                        }
+                    } else {
+                        $arrCorrect = preg_split('/\s*[,;]\s*/', $strRaw) ?: [];
+                    }
                 }
                 foreach ($statements as $sIdx => $st) {
+                    $colLet = chr(65 + $sIdx);
                     $val = $extractedStmtAnswers[$sIdx]
-                        ?? ($rawCorrect[(string) $sIdx] ?? ($rawCorrect[$sIdx] ?? ($arrCorrect[$sIdx] ?? 'Benar')));
+                        ?? ($rawCorrect[(string) $sIdx] ?? ($rawCorrect[$sIdx] ?? ($letterMap[$colLet] ?? ($arrCorrect[$sIdx] ?? 'Benar'))));
                     $normMatrix[(string) $sIdx] = self::normalizeBinaryTfValue($val, 'Benar');
                 }
                 $correct = $normMatrix;
@@ -794,13 +812,47 @@ class AiQuestionService
                 return null;
             }
 
-            // For 2 pages use 1-page slices; for 3-5 pages use 2-page overlapping windows; for 6+ pages use 3-page overlapping windows
-            $windowSize = count($singlePages) <= 2 ? 1 : (count($singlePages) <= 5 ? 2 : 3);
-            $stride = count($singlePages) <= 2 ? 1 : max(1, $windowSize - 1);
-            $batchPayloads = [];
+            // Detect trailing PEMBAHASAN / KUNCI JAWABAN section (e.g. Pages 8-12 of a 12-page tryout PDF)
+            // so we NEVER waste vision chunks extracting answer keys as duplicate phantom questions,
+            // AND we auto-attach the official keys & explanations cleanly onto the extracted questions!
+            $pageTexts = self::extractTextPerPdfPage($singlePages);
+            $answerKeyStart = self::detectTrailingAnswerKeyStartPage($pageTexts);
+            $trailingKeys = [];
+            $questionPages = $singlePages;
+            $effectiveRawText = $rawText;
+            $recoveryPdfPath = $pdfPath;
 
-            for ($start = 0, $chunkIdx = 0; $start < count($singlePages); $start += $stride, $chunkIdx++) {
-                $slice = array_slice($singlePages, $start, $windowSize);
+            if ($answerKeyStart !== null && $answerKeyStart >= 2 && $answerKeyStart <= count($singlePages)) {
+                $questionPages = array_slice($singlePages, 0, $answerKeyStart - 1);
+                $qTextsSlice = array_slice($pageTexts, 0, $answerKeyStart - 1);
+                if (trim(implode("\n", $qTextsSlice)) !== '') {
+                    $effectiveRawText = implode("\n\n", $qTextsSlice);
+                }
+
+                $pembahasanSlice = array_slice($pageTexts, $answerKeyStart - 1);
+                $trailingKeys = self::parseTrailingAnswerKeysFromText(implode("\n", $pembahasanSlice));
+
+                // Build a compact question-only PDF for recovery so it never wastes context on Pembahasan pages
+                $qOnlyPath = $tmpDir . '/questions_only.pdf';
+                if (count($questionPages) === 1) {
+                    $recoveryPdfPath = $questionPages[0];
+                } else {
+                    @shell_exec('pdfunite ' . implode(' ', array_map('escapeshellarg', $questionPages)) . ' ' . escapeshellarg($qOnlyPath) . ' 2>/dev/null');
+                    if (file_exists($qOnlyPath) && filesize($qOnlyPath) > 0) {
+                        $recoveryPdfPath = $qOnlyPath;
+                    }
+                }
+            }
+
+            // For 2 pages use 1-page slices; for 3-5 pages use 2-page overlapping windows; for 6+ pages use 3-page overlapping windows
+            $qPageCount = count($questionPages);
+            $windowSize = $qPageCount <= 2 ? 1 : ($qPageCount <= 5 ? 2 : 3);
+            $stride = $qPageCount <= 2 ? 1 : max(1, $windowSize - 1);
+            $batchPayloads = [];
+            $hasExternalPembahasan = count($trailingKeys) >= 3;
+
+            for ($start = 0, $chunkIdx = 0; $start < $qPageCount; $start += $stride, $chunkIdx++) {
+                $slice = array_slice($questionPages, $start, $windowSize);
                 if (empty($slice)) {
                     break;
                 }
@@ -825,9 +877,12 @@ class AiQuestionService
                 }
 
                 $firstPage = $start + 1;
-                $lastPage = min(count($singlePages), $start + count($slice));
+                $lastPage = min($qPageCount, $start + count($slice));
+                $pembahasanNote = $hasExternalPembahasan
+                    ? ' (CATATAN HEMAT TOKEN: Kunci jawaban dan pembahasan lengkap sudah tersedia di halaman akhir PDF; untuk field `explanation` cukup isi ringkas "" atau "Sesuai kunci PDF.", FOKUS 100% mengekstrak SEMUA nomor soal dan opsi/tabelnya secara utuh!)'
+                    : '';
                 $chunkParts = [
-                    ['text' => self::buildExtractionPrompt("PDF Halaman {$firstPage}-{$lastPage} dari {$totalPages}", $packageTitle) . "\n(Bagian halaman {$firstPage}–{$lastPage}: gunakan nomor halaman asli `page` mulai {$firstPage} dan WAJIB ekstrak SEMUA soal bernomor yang terlihat pada halaman-halaman ini secara berurutan tanpa ada yang terlewat.)"],
+                    ['text' => self::buildExtractionPrompt("PDF Halaman {$firstPage}-{$lastPage} dari {$qPageCount}", $packageTitle) . "\n(Bagian halaman {$firstPage}–{$lastPage}: gunakan nomor halaman asli `page` mulai {$firstPage} dan WAJIB ekstrak SEMUA soal bernomor yang terlihat pada halaman-halaman ini secara berurutan tanpa ada yang terlewat.{$pembahasanNote})"],
                     [
                         'inline_data' => [
                             'mime_type' => 'application/pdf',
@@ -838,7 +893,7 @@ class AiQuestionService
                 $chunkParts = self::appendLabeledDiagramCandidates($chunkParts, $extractedImages, $firstPage, $lastPage);
                 $batchPayloads[] = $chunkParts;
 
-                if ($lastPage >= count($singlePages)) {
+                if ($lastPage >= $qPageCount) {
                     break;
                 }
             }
@@ -847,13 +902,179 @@ class AiQuestionService
                 return null;
             }
 
-            return self::executeBatchedPayloads($apiKey, $batchPayloads, $rawText, $pdfPath, $extractedImages);
+            $res = self::executeBatchedPayloads($apiKey, $batchPayloads, $effectiveRawText, $recoveryPdfPath, $extractedImages);
+            if (!empty($res['success']) && !empty($res['questions']) && !empty($trailingKeys)) {
+                $res['questions'] = self::applyTrailingKeysToExtractedQuestions($res['questions'], $trailingKeys);
+            }
+            return $res;
         } finally {
             foreach (glob($tmpDir . '/*.pdf') ?: [] as $f) {
                 @unlink($f);
             }
             @rmdir($tmpDir);
         }
+    }
+
+    /**
+     * Extract UTF-8 text from each single-page PDF using pdftotext.
+     */
+    protected static function extractTextPerPdfPage(array $singlePagePaths): array
+    {
+        $pdftotext = trim((string) @shell_exec('command -v pdftotext 2>/dev/null'));
+        if ($pdftotext === '') {
+            return [];
+        }
+        $texts = [];
+        foreach ($singlePagePaths as $pPath) {
+            $texts[] = (string) @shell_exec(escapeshellcmd($pdftotext) . ' -enc UTF-8 ' . escapeshellarg($pPath) . ' - 2>/dev/null');
+        }
+        return $texts;
+    }
+
+    /**
+     * Detect the 1-based start page (>= 2) of a trailing PEMBAHASAN / KUNCI JAWABAN section in a multi-page PDF.
+     */
+    public static function detectTrailingAnswerKeyStartPage(array $pageTexts): ?int
+    {
+        $total = count($pageTexts);
+        if ($total < 2) {
+            return null;
+        }
+
+        for ($idx = 1; $idx < $total; $idx++) {
+            $raw = trim((string) $pageTexts[$idx]);
+            if ($raw === '') {
+                continue;
+            }
+            $lines = array_values(array_filter(array_map('trim', preg_split('/\r?\n/', $raw) ?: []), function ($l) {
+                if ($l === '') return false;
+                if (preg_match('/^(?:BIMBINGAN BELAJAR|Sraten|WhatsApp\s*:|Instagram|Halaman\s*\d+|-\s*\d+\s*-)$/i', $l)) {
+                    return false;
+                }
+                return true;
+            }));
+
+            if (empty($lines)) {
+                continue;
+            }
+
+            $firstLine = $lines[0];
+            $hasStandaloneHeader = (bool) preg_match('/^(?:PEMBAHASAN(?:\s+SOAL|\s+DAN\s+KUNCI)?|KUNCI\s+JAWABAN(?:\s+DAN\s+PEMBAHASAN)?|KUNCI\s*&\s*PEMBAHASAN|JAWABAN\s+DAN\s+PEMBAHASAN|ANSWER\s+KEY)\s*:?$/i', $firstLine);
+
+            // Count entries that directly begin with "N. Kunci jawaban :" without standard A-D option blocks
+            $keyEntryHits = preg_match_all('/(?:^|\n)\s*\d{1,3}[\.\)]\s*(?:Kunci(?:\s*jawaban)?|Jawaban)\s*[:=]/im', $raw);
+            $hasStandardQuestionOpts = preg_match_all('/(?:^|\n)\s*[A-D][\.\)]\s+\S/m', $raw) >= 3 && $keyEntryHits === 0;
+
+            if (($hasStandaloneHeader || $keyEntryHits >= 2) && !$hasStandardQuestionOpts) {
+                return $idx + 1;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Parse official answer keys and discussions from a trailing PEMBAHASAN section keyed by question number.
+     */
+    public static function parseTrailingAnswerKeysFromText(string $pembahasanText): array
+    {
+        $lines = preg_split('/\r?\n/', PdfQuestionExtractor::normalizeMathUnicode($pembahasanText)) ?: [];
+        $parsed = [];
+        $currentNum = null;
+
+        foreach ($lines as $line) {
+            $trimmed = trim($line);
+            if ($trimmed === '') {
+                continue;
+            }
+            if (preg_match('/^(?:BIMBINGAN BELAJAR|Sraten,|WhatsApp\s*:|PEMBAHASAN\s*:?$|KUNCI\s+JAWABAN\s*:?$)/i', $trimmed)) {
+                continue;
+            }
+
+            if (preg_match('/^(\d{1,3})[\.\)]\s*(?:Kunci(?:\s*jawaban)?|Jawaban)\s*[:=]\s*(.+)$/i', $trimmed, $m)) {
+                $currentNum = (int) $m[1];
+                $parsed[$currentNum] = [
+                    'raw_key' => trim($m[2]),
+                    'explanation_lines' => [],
+                ];
+                continue;
+            }
+
+            if ($currentNum !== null) {
+                $parsed[$currentNum]['explanation_lines'][] = $trimmed;
+            }
+        }
+
+        foreach ($parsed as $num => $entry) {
+            $parsed[$num]['explanation'] = trim(implode("\n", $entry['explanation_lines']));
+            unset($parsed[$num]['explanation_lines']);
+        }
+
+        return $parsed;
+    }
+
+    /**
+     * Merge official trailing PEMBAHASAN answer keys and explanations onto extracted questions.
+     */
+    public static function applyTrailingKeysToExtractedQuestions(array $questions, array $trailingKeys): array
+    {
+        foreach ($questions as &$q) {
+            $num = (int) ($q['number'] ?? 0);
+            if ($num <= 0 || !isset($trailingKeys[$num])) {
+                continue;
+            }
+
+            $entry = $trailingKeys[$num];
+            $rawKey = trim((string) ($entry['raw_key'] ?? ''));
+            $qType = $q['type'] ?? 'pg';
+
+            if ($rawKey !== '') {
+                if ($qType === 'matrix_tf') {
+                    $stmts = (array) ($q['statements'] ?? ($q['options'] ?? []));
+                    $letterMap = [];
+                    if (preg_match_all('/\(([A-Za-z])\)\s*(Benar|Salah|Ya|Tidak|Sesuai|Tidak\s+Sesuai|B|S)/i', $rawKey, $lmAll, PREG_SET_ORDER)) {
+                        foreach ($lmAll as $lMatch) {
+                            $letterMap[strtoupper($lMatch[1])] = $lMatch[2];
+                        }
+                    }
+                    $parts = preg_split('/\s*[,;]\s*/', $rawKey) ?: [];
+                    $newMatrix = [];
+                    foreach ($stmts as $sIdx => $st) {
+                        $colLet = chr(65 + $sIdx);
+                        $val = $letterMap[$colLet] ?? ($parts[$sIdx] ?? ($q['correct_answer'][(string) $sIdx] ?? 'Benar'));
+                        $newMatrix[(string) $sIdx] = self::normalizeBinaryTfValue($val, 'Benar');
+                    }
+                    if (!empty($newMatrix)) {
+                        $q['correct_answer'] = $newMatrix;
+                    }
+                } elseif ($qType === 'mcma') {
+                    $validKeys = array_keys((array) ($q['options'] ?? ['A' => '', 'B' => '', 'C' => '', 'D' => '', 'E' => '']));
+                    $letters = self::extractMcmaLetters($rawKey, $validKeys);
+                    if (!empty($letters)) {
+                        $q['correct_answer'] = $letters;
+                    }
+                } elseif ($qType === 'tf') {
+                    $q['correct_answer'] = self::normalizeBinaryTfValue($rawKey, 'Benar');
+                } else {
+                    $mcmaTest = self::extractMcmaLetters($rawKey, array_keys((array) ($q['options'] ?? [])));
+                    if (count($mcmaTest) >= 2 && (str_contains(strtolower($rawKey), 'dan') || str_contains($rawKey, ','))) {
+                        $q['type'] = 'mcma';
+                        $q['correct_answer'] = $mcmaTest;
+                    } elseif (preg_match('/^([A-Ea-e])\b/', $rawKey, $km)) {
+                        $q['correct_answer'] = strtoupper($km[1]);
+                    }
+                }
+            }
+
+            $officialExp = trim((string) ($entry['explanation'] ?? ''));
+            if (mb_strlen($officialExp) >= 10) {
+                $q['explanation'] = $officialExp;
+                $q = PdfQuestionExtractor::aiRefineQuestion($q);
+            }
+        }
+        unset($q);
+
+        return $questions;
     }
 
     protected static function isBlankPdfChunk(string $chunkPdfPath): bool
@@ -965,7 +1186,7 @@ class AiQuestionService
         $waves = array_chunk($batchPayloads, 2);
         foreach ($waves as $wIdx => $wave) {
             if ($wIdx > 0 && !app()->runningUnitTests()) {
-                usleep(400000);
+                sleep(1);
             }
             $responses = self::callGeminiBatch($apiKey, $wave, 95);
             foreach ($responses as $rIdx => $res) {
