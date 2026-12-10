@@ -825,20 +825,12 @@ class PdfQuestionExtractor
             }
         }
 
-        // Convert simple single-token square roots (\sqrt{7}, \sqrt{x}) -> √7, √x
-        $text = preg_replace('/\\\\sqrt\{([a-zA-Z0-9]{1,6})\}/', '√$1', $text);
-
-        // Simplify basic scalar/root fractions like \frac{3}{4}, \frac{√7}{4}, \frac{3√7}{7} -> 3/4, √7/4, 3√7/7
-        // while keeping algebraic/exponential/multi-term fractions (\frac{a^4}{2^6 b^2}, \frac{x+1}{2}) for KaTeX.
-        $text = preg_replace_callback('/\\\\(?:frac|dfrac|tfrac)\{([^{}]+)\}\{([^{}]+)\}/u', function ($m) {
-            $num = trim($m[1]);
-            $den = trim($m[2]);
-            $isSimpleScalar = static fn(string $s): bool => (bool) preg_match('/^[0-9]*√?[0-9]{1,5}$/u', $s);
-            if ($isSimpleScalar($num) && $isSimpleScalar($den)) {
-                return $num . '/' . $den;
-            }
-            return $m[0];
-        }, $text);
+        // Keep \frac, \sqrt inside \frac, and mixed fractions (e.g. $1\frac{1}{5}$, $\frac{\sqrt{7}}{4}$) intact
+        // for stacked KaTeX rendering — never flatten \frac to slash (which turns 1\frac{1}{5} into 11/5).
+        // Only simplify standalone single-token \sqrt{N} when no \frac/\binom/\begin appears in the same text.
+        if (!preg_match('/\\\\(?:frac|dfrac|tfrac|binom|begin\{)/', $text)) {
+            $text = preg_replace('/\\\\sqrt\{([a-zA-Z0-9]{1,6})\}/', '√$1', $text);
+        }
 
         // Remove single $ ... $ delimiters ONLY when the inner formula contains no complex KaTeX syntax
         $text = preg_replace_callback('/(?<!\$)\$(?!\$)([^\n$]+?)(?<!\$)\$(?!\$)/', function ($m) {
@@ -849,15 +841,15 @@ class PdfQuestionExtractor
             return $inner;
         }, $text);
 
-        // If bare \frac{...}{...} or \sqrt{...} or \begin{cases}... appears outside $...$, wrap it in $...$ so KaTeX renders it
+        // If bare mixed/stacked fraction (e.g. 1\frac{1}{5}, \frac{a}{b}) or \sqrt{...} appears outside $...$, wrap it in $...$ so KaTeX renders it
         if (!str_contains($text, '$') && preg_match('/\\\\(?:frac|dfrac|tfrac|sqrt|binom|begin\{cases\})/', $text)) {
             $trimmed = trim($text);
-            if (preg_match('/^\\\\(?:frac|dfrac|tfrac|sqrt|binom|begin\{)/', $trimmed)) {
+            if (preg_match('/^(?:\d+\s*)?\\\\(?:frac|dfrac|tfrac|sqrt|binom|begin\{)/', $trimmed)) {
                 $text = '$' . $trimmed . '$';
             } else {
                 $text = preg_replace_callback(
-                    '/\\\\(?:frac|dfrac|tfrac)\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\}|\\\\sqrt(?:\[[^\]]*\])?\{(?:[^{}]|\{[^{}]*\})*\}/',
-                    fn($m) => '$' . $m[0] . '$',
+                    '/(?:\d+\s*)?\\\\(?:frac|dfrac|tfrac)\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\}|\\\\sqrt(?:\[[^\]]*\])?\{(?:[^{}]|\{[^{}]*\})*\}/',
+                    fn($m) => '$' . trim($m[0]) . '$',
                     $text
                 );
             }

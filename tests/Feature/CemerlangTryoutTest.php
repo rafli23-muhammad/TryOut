@@ -1428,6 +1428,8 @@ class CemerlangTryoutTest extends TestCase
                 'A' => '\{5\}',
                 'B' => '\{2, 5, 7\}',
                 'C' => '\frac{a^4}{2^6 b^2}',
+                'D' => '$1\frac{1}{5}$',
+                'E' => '1\frac{4}{5}',
             ],
             'correct_answer' => 'B',
             'explanation' => 'Himpunan $P = \{2, 3, 5, 7\}$. Maka $Q \cup R = \{1, 2, 5, 7, 9, 10\}$ dan $\angle BCD = 110^\circ$.',
@@ -1443,10 +1445,12 @@ class CemerlangTryoutTest extends TestCase
         $this->assertEquals('{5}', $refined['options']['A']);
         $this->assertEquals('{2, 5, 7}', $refined['options']['B']);
         $this->assertEquals('$\frac{a^4}{2^6 b^2}$', $refined['options']['C']);
+        $this->assertEquals('$1\frac{1}{5}$', $refined['options']['D']);
+        $this->assertEquals('$1\frac{4}{5}$', $refined['options']['E']);
         $this->assertStringContainsString('Q ∪ R = {1, 2, 5, 7, 9, 10}', $refined['explanation']);
         $this->assertStringContainsString('∠BCD = 110°', $refined['explanation']);
-        $this->assertEquals('Cos β = √7/4', $refined['statements'][1]);
-        $this->assertEquals('Tan β = 3√7/7', $refined['statements'][2]);
+        $this->assertEquals('Cos β = $\frac{\sqrt{7}}{4}$', $refined['statements'][1]);
+        $this->assertEquals('Tan β = $\frac{3\sqrt{7}}{7}$', $refined['statements'][2]);
 
         // Matrix TF extracted & saved from pdf_preview
         $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];

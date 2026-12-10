@@ -221,12 +221,15 @@
                                 <input type="text" name="questions[{{ $i }}][option_e]" value="{{ $item['options']['E'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi E" class="q-opt-e w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
                             </div>
                         </div>
-                        <div id="preview-opts-{{ $i }}" class="mt-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2 text-xs text-slate-700 flex flex-wrap gap-x-4 gap-y-1 math-live-preview">
-                            @foreach(['A','B','C','D','E'] as $ok)
-                                @if(!empty($item['options'][$ok]))
-                                    <span><b>{{ $ok }}.</b> {{ $item['options'][$ok] }}</span>
-                                @endif
-                            @endforeach
+                        <div class="mt-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs text-slate-700">
+                            <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 block mb-1"><i class="fa-solid fa-eye mr-1"></i> Pratinjau Opsi Siswa:</span>
+                            <div id="preview-opts-{{ $i }}" class="flex flex-wrap items-center gap-x-5 gap-y-2 leading-loose math-live-preview">
+                                @foreach(['A','B','C','D','E'] as $ok)
+                                    @if(!empty($item['options'][$ok]))
+                                        <span><b>{{ $ok }}.</b> {{ $item['options'][$ok] }}</span>
+                                    @endif
+                                @endforeach
+                            </div>
                         </div>
                     </div>
                 @endif
