@@ -1417,6 +1417,52 @@ class CemerlangTryoutTest extends TestCase
         $this->assertTrue($res['success']);
         $this->assertEquals('Siapakah presiden pertama RI?', $res['questions'][0]['text']);
     }
+
+    public function test_latex_cleanup_preserves_fractions_cleans_sets_and_saves_matrix_tf(): void
+    {
+        $refined = \App\Services\PdfQuestionExtractor::aiRefineQuestion([
+            'number' => 1,
+            'type' => 'pg',
+            'text' => '$P = \{x \mid 2 \le x < 8, x \in \text{bilangan prima}\}$ dan $\frac{8^5 a^3 b^4}{2^8 a b^5}$',
+            'options' => [
+                'A' => '\{5\}',
+                'B' => '\{2, 5, 7\}',
+                'C' => '\frac{a^4}{2^6 b^2}',
+            ],
+            'correct_answer' => 'B',
+            'explanation' => 'Himpunan $P = \{2, 3, 5, 7\}$. Maka $Q \cup R = \{1, 2, 5, 7, 9, 10\}$ dan $\angle BCD = 110^\circ$.',
+        ]);
+
+        $this->assertStringContainsString('P = {x | 2 ≤ x < 8, x ∈ bilangan prima}', $refined['text']);
+        $this->assertStringContainsString('$\frac{8^5 a^3 b^4}{2^8 a b^5}$', $refined['text']);
+        $this->assertEquals('{5}', $refined['options']['A']);
+        $this->assertEquals('{2, 5, 7}', $refined['options']['B']);
+        $this->assertEquals('$\frac{a^4}{2^6 b^2}$', $refined['options']['C']);
+        $this->assertStringContainsString('Q ∪ R = {1, 2, 5, 7, 9, 10}', $refined['explanation']);
+        $this->assertStringContainsString('∠BCD = 110°', $refined['explanation']);
+
+        // Matrix TF extracted & saved from pdf_preview
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+        $saveRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/pdf/save', [
+            'questions' => [[
+                'type' => 'matrix_tf',
+                'text' => 'Fungsi F(x) = 4(x^2 - 8x + 12). Tentukan benar atau salah.',
+                'matrix_statements' => [
+                    'grafik fungsi f terbuka ke atas',
+                    'grafik fungsi f memotong garis y = -18',
+                ],
+                'correct_matrix' => ['Benar', 'Salah'],
+                'explanation' => 'Koefisien x^2 positif sehingga terbuka ke atas.',
+            ]],
+        ]);
+        $saveRes->assertRedirect('/admin/packages/pkg_utbk_2026/questions');
+
+        $dataAfter = TryoutDataStore::read();
+        $saved = collect($dataAfter['questions'])->last();
+        $this->assertEquals('matrix_tf', $saved['type']);
+        $this->assertCount(2, $saved['statements']);
+        $this->assertEquals(['0' => 'Benar', '1' => 'Salah'], $saved['correct_answer']);
+    }
 }
 
 

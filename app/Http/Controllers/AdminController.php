@@ -755,20 +755,7 @@ class AdminController extends Controller
                 $parsedQuestions = $aiResult['questions'];
                 $usedAiPdf = true;
 
-                // Preserve diagram auto-mapping if any question mentions an illustration
-                $assignedUrls = [];
-                foreach ($parsedQuestions as &$pq) {
-                    if (empty($pq['image']) && preg_match('/(?:gambar|grafik|diagram|ilustrasi)/i', $pq['text'] ?? '')) {
-                        foreach ($extractedImages as $img) {
-                            if (!in_array($img['url'], $assignedUrls, true)) {
-                                $pq['image'] = $img['url'];
-                                $assignedUrls[] = $img['url'];
-                                break;
-                            }
-                        }
-                    }
-                }
-                unset($pq);
+                $this->assignExtractedImages($parsedQuestions, $extractedImages);
             } else {
                 $aiError = $aiResult['error'] ?? null;
             }
@@ -845,20 +832,7 @@ class AdminController extends Controller
                 $parsedQuestions = $aiResult['questions'];
                 $usedAiWord = true;
 
-                // Re-map extracted Word images onto AI questions mentioning diagrams
-                $assigned = [];
-                foreach ($parsedQuestions as &$pq) {
-                    if (empty($pq['image']) && preg_match('/(?:gambar|grafik|diagram|ilustrasi|tabel|denah|desain)/i', $pq['text'] ?? '')) {
-                        foreach ($extractedImages as $img) {
-                            if (!in_array($img['url'], $assigned, true)) {
-                                $pq['image'] = $img['url'];
-                                $assigned[] = $img['url'];
-                                break;
-                            }
-                        }
-                    }
-                }
-                unset($pq);
+                $this->assignExtractedImages($parsedQuestions, $extractedImages);
             } else {
                 $aiError = $aiResult['error'] ?? null;
             }
@@ -916,6 +890,52 @@ class AdminController extends Controller
         ]);
     }
 
+    protected function assignExtractedImages(array &$parsedQuestions, array $extractedImages): void
+    {
+        if (empty($extractedImages)) {
+            return;
+        }
+
+        $assignedUrls = [];
+        foreach ($parsedQuestions as &$pq) {
+            if (!empty($pq['image'])) {
+                $assignedUrls[] = $pq['image'];
+                continue;
+            }
+
+            $needsVisual = !empty($pq['has_diagram'])
+                || preg_match('/(?:gambar|grafik|diagram|ilustrasi|diarsir|trapesium|segitiga|menara|lingkaran|persegi|kubus|balok|denah|desain|paket\s+a)/i', (string) ($pq['text'] ?? ''));
+
+            if (!$needsVisual) {
+                continue;
+            }
+
+            $targetPage = isset($pq['page']) ? (int) $pq['page'] : null;
+            // First try unused image on matching page
+            if ($targetPage !== null) {
+                foreach ($extractedImages as $img) {
+                    if (!in_array($img['url'], $assignedUrls, true) && (int) ($img['page'] ?? 1) === $targetPage) {
+                        $pq['image'] = $img['url'];
+                        $assignedUrls[] = $img['url'];
+                        break;
+                    }
+                }
+            }
+
+            // Fallback to any unused image
+            if (empty($pq['image'])) {
+                foreach ($extractedImages as $img) {
+                    if (!in_array($img['url'], $assignedUrls, true)) {
+                        $pq['image'] = $img['url'];
+                        $assignedUrls[] = $img['url'];
+                        break;
+                    }
+                }
+            }
+        }
+        unset($pq);
+    }
+
     public function savePdfQuestions(Request $request, $packageId)
     {
         if ($redirect = $this->checkAdminAuth()) return $redirect;
@@ -936,6 +956,7 @@ class AdminController extends Controller
 
             $type = $item['type'] ?? 'pg';
             $options = [];
+            $statements = [];
             $correct = $item['correct_answer'] ?? 'A';
 
             if ($type === 'pg' || $type === 'mcma') {
@@ -955,11 +976,25 @@ class AdminController extends Controller
                     'Benar' => 'Benar (True)',
                     'Salah' => 'Salah (False)',
                 ];
+            } elseif ($type === 'matrix_tf') {
+                $rawStatements = (array) ($item['matrix_statements'] ?? []);
+                foreach ($rawStatements as $st) {
+                    if (trim((string) $st) !== '') {
+                        $statements[] = trim((string) $st);
+                    }
+                }
+                $options = $statements;
+                $rawMatrixAns = (array) ($item['correct_matrix'] ?? []);
+                $correct = [];
+                foreach ($statements as $sIdx => $st) {
+                    $val = $rawMatrixAns[$sIdx] ?? 'Benar';
+                    $correct[(string) $sIdx] = (strcasecmp((string) $val, 'Salah') === 0) ? 'Salah' : 'Benar';
+                }
             }
 
             $image = !empty($item['image']) ? trim($item['image']) : null;
 
-            $newQuestions[] = [
+            $qRecord = [
                 'id' => uniqid('q_pdf_'),
                 'package_id' => $packageId,
                 'type' => $type,
@@ -971,6 +1006,10 @@ class AdminController extends Controller
                 'explanation' => trim((string) ($item['explanation'] ?? 'Pembahasan dari ekstraksi PDF.')),
                 'created_at' => date('Y-m-d H:i:s'),
             ];
+            if (!empty($statements)) {
+                $qRecord['statements'] = $statements;
+            }
+            $newQuestions[] = $qRecord;
         }
 
         $data['questions'] = array_merge($data['questions'] ?? [], $newQuestions);

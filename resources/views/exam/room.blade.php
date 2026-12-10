@@ -456,6 +456,33 @@
         }
     }
 
+    function escapeHtml(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function formatMathHtml(str) {
+        return escapeHtml(str)
+            .replace(/\*\*(.*?)\*\*/g, '<b>$1</b>')
+            .replace(/\n/g, '<br>');
+    }
+
+    function triggerMathRender(el) {
+        if (!el || typeof window.renderMathInElement !== 'function') return;
+        window.renderMathInElement(el, {
+            delimiters: [
+                {left: '$$', right: '$$', display: true},
+                {left: '$', right: '$', display: false},
+                {left: '\\(', right: '\\)', display: false},
+                {left: '\\[', right: '\\]', display: true}
+            ],
+            throwOnError: false
+        });
+    }
+
     // 2. RENDER QUESTION
     function renderQuestion(index) {
         if (index < 0 || index >= questions.length) return;
@@ -469,11 +496,12 @@
         let questionHtml = '';
         if (q.image) {
             questionHtml += `<div class="mb-4 sm:mb-5 max-w-full sm:max-w-lg p-2 sm:p-2.5 bg-slate-50 border border-slate-200 rounded-2xl shadow-sm">
-                <img src="${q.image}" alt="Ilustrasi Soal" class="w-full max-h-60 sm:max-h-80 object-contain rounded-xl bg-white">
+                <img src="${escapeHtml(q.image)}" alt="Ilustrasi Soal" class="w-full max-h-60 sm:max-h-80 object-contain rounded-xl bg-white">
             </div>`;
         }
-        questionHtml += `<div class="leading-relaxed break-words text-xs sm:text-base lg:text-lg">${q.text.replace(/\n/g, '<br>')}</div>`;
-        document.getElementById('question-text-container').innerHTML = questionHtml;
+        questionHtml += `<div class="leading-relaxed break-words text-xs sm:text-base lg:text-lg">${formatMathHtml(q.text || '')}</div>`;
+        const qTextEl = document.getElementById('question-text-container');
+        qTextEl.innerHTML = questionHtml;
 
         // Options
         const container = document.getElementById('options-container');
@@ -509,7 +537,7 @@
                     <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
                         <div class="flex items-start space-x-2.5 sm:space-x-3 text-slate-800 font-medium text-xs sm:text-sm leading-relaxed flex-1 min-w-0">
                             <span class="w-5 h-5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0 border border-slate-200 mt-0.5">${idx + 1}</span>
-                            <span class="flex-1 min-w-0 break-words">${stmt}</span>
+                            <span class="flex-1 min-w-0 break-words">${formatMathHtml(stmt)}</span>
                         </div>
                         <div class="grid grid-cols-2 gap-2 w-full md:w-auto md:flex md:items-center shrink-0 pt-2.5 md:pt-0 border-t md:border-t-0 border-slate-100">
                             <button type="button" onclick="selectMatrixAnswer('${q.id}', ${idx}, 'Benar')" class="w-full md:w-auto py-2.5 md:py-2 px-3.5 md:px-5 rounded-xl font-bold text-xs sm:text-sm transition flex items-center justify-center space-x-1.5 ${isBenar ? 'bg-[#132A5A] text-white shadow-sm ring-2 ring-[#132A5A]/20' : 'bg-white hover:bg-slate-50 text-slate-600 border border-slate-200'}">
@@ -542,7 +570,7 @@
                     <div class="w-7 h-7 sm:w-8 sm:h-8 rounded-full border-2 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 ${isChecked ? 'bg-[#1F366A] text-[#FFBE2A] border-[#1F366A]' : 'border-slate-300 text-slate-600'}">
                         ${key}
                     </div>
-                    <span class="text-xs sm:text-base font-medium text-slate-800 flex-1 min-w-0 break-words leading-relaxed pt-0.5">${val}</span>
+                    <span class="text-xs sm:text-base font-medium text-slate-800 flex-1 min-w-0 break-words leading-relaxed pt-0.5">${formatMathHtml(val)}</span>
                     <input type="radio" name="option_choice" value="${key}" ${isChecked ? 'checked' : ''} class="hidden">
                 `;
 
@@ -562,7 +590,7 @@
                     <div class="w-5 h-5 sm:w-6 sm:h-6 rounded-md flex items-center justify-center text-xs transition shrink-0 mt-0.5 ${isChecked ? 'bg-[#BF6A02] text-white shadow-xs' : 'border-2 border-slate-300 bg-white'}">
                         ${isChecked ? '<i class="fa-solid fa-check text-[10px] sm:text-[11px]"></i>' : ''}
                     </div>
-                    <span class="text-xs sm:text-base font-medium text-slate-800 flex-1 min-w-0 break-words leading-relaxed pt-0.5">${val}</span>
+                    <span class="text-xs sm:text-base font-medium text-slate-800 flex-1 min-w-0 break-words leading-relaxed pt-0.5">${formatMathHtml(val)}</span>
                 `;
 
                 optEl.onclick = (e) => {
@@ -633,6 +661,8 @@
 
         renderGrid();
         updateStats();
+        triggerMathRender(document.getElementById('question-text-container'));
+        triggerMathRender(document.getElementById('options-container'));
     }
 
     // 3. ANSWERS HANDLERS

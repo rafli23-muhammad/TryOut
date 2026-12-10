@@ -58,15 +58,23 @@ class AiQuestionService
             . "Sumber dokumen: {$sourceDesc}\n"
             . ($packageTitle !== '' ? "Nama Paket Target: {$packageTitle}\n" : '')
             . "Tugas Anda:\n"
-            . "1. Baca seluruh isi dokumen secara teliti (termasuk jika berupa scan gambar, tabel, multi-kolom, penomoran otomatis, maupun rumus matematika).\n"
+            . "1. Baca seluruh isi dokumen secara teliti (termasuk scan gambar, tabel, multi-kolom, penomoran otomatis, diagram, maupun rumus matematika).\n"
             . "2. Ekstrak SEMUA butir soal yang ada beserta opsi jawaban, kunci jawaban, dan pembahasannya.\n"
             . "3. Jika dokumen memuat kunci jawaban atau pembahasan di bagian akhir terpisah atau kolom tabel acak, cocokkan kembali ke nomor soal masing-masing.\n"
-            . "4. Rapikan rumus matematika menjadi format KaTeX (\$...\$ atau \$\$...\$\$) yang bersih dan mudah dibaca.\n"
-            . "5. Jika suatu soal belum memiliki kunci jawaban atau pembahasan di sumber, tetap ekstrak soal & opsinya dan lengkapi kunci jawaban + pembahasan singkat yang akurat.\n"
-            . "6. Kembalikan HANYA JSON valid dengan struktur persis seperti berikut:\n"
-            . '{"questions":[{"number":1,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"correct_answer":"A","explanation":"..."}]}' . "\n"
+            . "4. Penulisan simbol matematika & rumus:\n"
+            . "   - Untuk himpunan, pertidaksamaan, dan simbol sederhana, GUNAKAN simbol Unicode yang bersih TANPA kode LaTeX mentah (contoh: tulis `P = {x | 2 ≤ x < 8, x ∈ bilangan prima}`, opsi `{2, 5, 7}`, `∠BCD = 110°`, `sin β = 3/4` — JANGAN tulis `\\{`, `\\}`, `\\mid`, `\\le`, `\\in`, atau `\\text{...}`).\n"
+            . "   - Gunakan KaTeX (`\$...\$` atau `\$\$...\$\$`) HANYA untuk pecahan bertingkat (`\$\\frac{a}{b}\$`), akar (`\$\\sqrt{7}\$`), atau sistem persamaan (`\$\\begin{cases} x+2y \\le 8 \\\\ 3x+2y \\le 12 \\end{cases}\$`), dan PASTIKAN selalu diapit tanda `\$` pembuka dan penutup.\n"
+            . "5. Jika suatu soal memiliki tabel data (mis. Toko A/B/C/D), sertakan isi tabel secara rapi pada `text` soal.\n"
+            . "6. Jika suatu soal belum memiliki kunci jawaban atau pembahasan di sumber, tetap ekstrak soal & opsinya dan lengkapi kunci jawaban + pembahasan singkat yang akurat.\n"
+            . "7. Kembalikan HANYA JSON valid dengan struktur:\n"
+            . '{"questions":[{"number":1,"page":1,"has_diagram":false,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"statements":[],"correct_answer":"A","explanation":"..."}]}' . "\n"
             . "Aturan field:\n"
-            . "- type: 'pg' (Pilihan Ganda 1 jawaban), 'mcma' (Pilihan Ganda Kompleks >1 jawaban, correct_answer berupa array ['A','C']), atau 'tf' (Benar/Salah, options {'Benar':'Benar (True)','Salah':'Salah (False)'}, correct_answer 'Benar' atau 'Salah').\n"
+            . "- type:\n"
+            . "  * 'pg': Pilihan Ganda 1 jawaban.\n"
+            . "  * 'mcma': Pilihan Ganda Kompleks >1 jawaban (correct_answer berupa array ['A','C']).\n"
+            . "  * 'tf': Benar/Salah 1 pernyataan (options {'Benar':'Benar (True)','Salah':'Salah (False)'}, correct_answer 'Benar' atau 'Salah').\n"
+            . "  * 'matrix_tf': Tabel Benar/Salah Majemuk dengan beberapa pernyataan (isi array `statements` dengan tiap baris pernyataan, dan `correct_answer` berupa object {'0':'Benar','1':'Salah',...}).\n"
+            . "- page: nomor halaman sumber (angka, mulai 1). has_diagram: true jika soal bergantung pada gambar/grafik/diagram.\n"
             . "- Jangan sertakan awalan '1. ' pada text atau 'A. ' pada isi opsi.\n"
             . "- Pastikan seluruh soal terekstrak urut.";
     }
@@ -82,13 +90,32 @@ class AiQuestionService
                 continue;
             }
             $type = strtolower(trim((string) ($rq['type'] ?? 'pg')));
-            if (!in_array($type, ['pg', 'mcma', 'tf'], true)) {
+            if (!in_array($type, ['pg', 'mcma', 'tf', 'matrix_tf'], true)) {
                 $type = 'pg';
+            }
+
+            $statements = [];
+            if ($type === 'matrix_tf') {
+                $rawStmts = is_array($rq['statements'] ?? null) ? $rq['statements'] : [];
+                if (empty($rawStmts) && is_array($rq['options'] ?? null)) {
+                    $rawStmts = array_values($rq['options']);
+                }
+                foreach ($rawStmts as $st) {
+                    $cleanSt = trim((string) $st);
+                    if ($cleanSt !== '') {
+                        $statements[] = $cleanSt;
+                    }
+                }
+                if (empty($statements)) {
+                    $type = 'tf';
+                }
             }
 
             $options = is_array($rq['options'] ?? null) ? $rq['options'] : [];
             if ($type === 'tf') {
                 $options = ['Benar' => 'Benar (True)', 'Salah' => 'Salah (False)'];
+            } elseif ($type === 'matrix_tf') {
+                $options = $statements;
             }
 
             $correct = $rq['correct_answer'] ?? ($type === 'tf' ? 'Benar' : 'A');
@@ -96,14 +123,25 @@ class AiQuestionService
                 $correct = array_values(array_filter(array_map('trim', explode(',', strtoupper($correct)))));
             } elseif ($type === 'pg' && is_array($correct)) {
                 $correct = strtoupper(trim((string) ($correct[0] ?? 'A')));
+            } elseif ($type === 'matrix_tf') {
+                $normMatrix = [];
+                $arrCorrect = is_array($correct) ? array_values($correct) : [];
+                foreach ($statements as $sIdx => $st) {
+                    $val = $correct[(string) $sIdx] ?? ($arrCorrect[$sIdx] ?? 'Benar');
+                    $normMatrix[(string) $sIdx] = (strcasecmp((string) $val, 'Salah') === 0 || strtoupper(trim((string) $val)) === 'S') ? 'Salah' : 'Benar';
+                }
+                $correct = $normMatrix;
             }
 
             $normalized[] = PdfQuestionExtractor::aiRefineQuestion([
                 'number' => (int) ($rq['number'] ?? ($idx + 1)),
+                'page' => isset($rq['page']) ? max(1, (int) $rq['page']) : null,
+                'has_diagram' => !empty($rq['has_diagram']),
                 'type' => $type,
                 'text' => (string) $rq['text'],
                 'image' => $rq['image'] ?? null,
                 'options' => $options,
+                'statements' => $statements,
                 'correct_answer' => $correct,
                 'explanation' => (string) ($rq['explanation'] ?? 'Pembahasan dari ekstraksi AI.'),
             ]);

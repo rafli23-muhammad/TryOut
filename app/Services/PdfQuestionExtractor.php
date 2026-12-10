@@ -685,8 +685,8 @@ class PdfQuestionExtractor
      */
     public static function aiRefineQuestion(array $q): array
     {
-        $text = self::normalizeMathUnicode($q['text'] ?? '');
-        $explanation = self::normalizeMathUnicode($q['explanation'] ?? '');
+        $text = self::cleanInlineLatex(self::normalizeMathUnicode($q['text'] ?? ''));
+        $explanation = self::cleanInlineLatex(self::normalizeMathUnicode($q['explanation'] ?? ''));
 
         // 1. Clean question text
         $text = preg_replace('/^\d+[\.\)]\s*/', '', $text); // Strip leading question number if duplicated
@@ -696,16 +696,30 @@ class PdfQuestionExtractor
         // 2. Clean and format options
         $options = $q['options'] ?? [];
         foreach ($options as $k => $opt) {
-            $opt = self::normalizeMathUnicode((string) $opt);
+            $opt = self::cleanInlineLatex(self::normalizeMathUnicode((string) $opt));
             $opt = preg_replace('/^[A-Ea-e][\.\)]\s*/', '', $opt);
             $options[$k] = trim($opt);
+        }
+
+        // 2b. Clean matrix_tf statements if present
+        $statements = $q['statements'] ?? [];
+        if (is_array($statements) && !empty($statements)) {
+            $cleanedStmts = [];
+            foreach ($statements as $st) {
+                $s = self::cleanInlineLatex(self::normalizeMathUnicode((string) $st));
+                if (trim($s) !== '') {
+                    $cleanedStmts[] = trim($s);
+                }
+            }
+            $statements = $cleanedStmts;
         }
 
         // 3. Smart Explanation Refinement with KaTeX Formulas & Structured Steps
         $explanation = preg_replace('/^(?:Pembahasan|Penjelasan)[\s\:\=]+/i', '', $explanation);
         $explanation = self::aiRefineExplanation($explanation);
+        $explanation = self::cleanInlineLatex($explanation);
 
-        return [
+        $refined = [
             'number' => $q['number'] ?? 1,
             'type' => $q['type'] ?? 'pg',
             'text' => $text,
@@ -714,6 +728,117 @@ class PdfQuestionExtractor
             'correct_answer' => $q['correct_answer'] ?? 'A',
             'explanation' => $explanation,
         ];
+        if (!empty($statements)) {
+            $refined['statements'] = $statements;
+        }
+        if (isset($q['page'])) {
+            $refined['page'] = $q['page'];
+        }
+        if (isset($q['has_diagram'])) {
+            $refined['has_diagram'] = (bool) $q['has_diagram'];
+        }
+        return $refined;
+    }
+
+    /**
+     * Convert redundant LaTeX symbol noise (\{ \}, \le, \in, \mid, \cup, \cap, \text{}) to crisp Unicode
+     * and remove unnecessary single $...$ wrappers when no complex KaTeX layout remains,
+     * while preserving genuine KaTeX (\frac, \sqrt, \binom, \begin{cases}, subscripts/superscripts).
+     */
+    public static function cleanInlineLatex(string $text): string
+    {
+        if (trim($text) === '') {
+            return $text;
+        }
+
+        // Unwrap \text{...} / \mathrm{...} when it only holds plain words/units
+        $text = preg_replace('/\\\\(?:text|mathrm|textbf)\{([^{}]+)\}/', '$1', $text);
+
+        // Replace simple inline math symbol commands that look cleaner as Unicode everywhere
+        $simpleReplacements = [
+            '\{' => '{',
+            '\}' => '}',
+            '\left\{' => '{',
+            '\right\}' => '}',
+            '\left(' => '(',
+            '\right)' => ')',
+            '\left[' => '[',
+            '\right]' => ']',
+            '\mid' => '|',
+            '\leq' => '≤',
+            '\le' => '≤',
+            '\geq' => '≥',
+            '\ge' => '≥',
+            '\neq' => '≠',
+            '\ne' => '≠',
+            '\notin' => '∉',
+            '\in' => '∈',
+            '\subseteq' => '⊆',
+            '\subset' => '⊂',
+            '\cup' => '∪',
+            '\cap' => '∩',
+            '\times' => '×',
+            '\div' => '÷',
+            '\pm' => '±',
+            '\approx' => '≈',
+            '\equiv' => '≡',
+            '\angle' => '∠',
+            '\triangle' => '△',
+            '\perp' => '⊥',
+            '\parallel' => '∥',
+            '\infty' => '∞',
+            '^\circ' => '°',
+            '\circ' => '°',
+            '\rightarrow' => '→',
+            '\to' => '→',
+            '\implies' => '⇒',
+            '\iff' => '⇔',
+            '\alpha' => 'α',
+            '\beta' => 'β',
+            '\gamma' => 'γ',
+            '\theta' => 'θ',
+            '\pi' => 'π',
+            '\quad' => ' ',
+            '\;' => ' ',
+            '\,' => ' ',
+        ];
+
+        // Replace symbol commands safely (making sure \le doesn't eat \left, ordered longest keys first)
+        uksort($simpleReplacements, fn($a, $b) => strlen($b) <=> strlen($a));
+        foreach ($simpleReplacements as $cmd => $uni) {
+            if (preg_match('/^\\\\[a-zA-Z]+$/', $cmd)) {
+                $text = preg_replace('/' . preg_quote($cmd, '/') . '(?![a-zA-Z])/', $uni, $text);
+            } else {
+                $text = str_replace($cmd, $uni, $text);
+            }
+        }
+
+        // Remove single $ ... $ delimiters ONLY when the inner formula contains no complex KaTeX syntax
+        $text = preg_replace_callback('/(?<!\$)\$(?!\$)([^\n$]+?)(?<!\$)\$(?!\$)/', function ($m) {
+            $inner = trim(preg_replace('/\s+/', ' ', $m[1]));
+            if (preg_match('/\\\\(?:frac|dfrac|tfrac|sqrt|binom|begin|end|sum|prod|int|lim|vec|overline|underline|xrightarrow|cdot|mathbf|lfloor|rfloor|lceil|rceil)|[\^_]\{|[a-zA-Z0-9]\^[a-zA-Z0-9]|[a-zA-Z0-9]_[a-zA-Z0-9]/', $inner)) {
+                return '$' . $inner . '$';
+            }
+            return $inner;
+        }, $text);
+
+        // If bare \frac{...}{...} or \sqrt{...} or \begin{cases}... appears outside $...$, wrap it in $...$ so KaTeX renders it
+        if (!str_contains($text, '$') && preg_match('/\\\\(?:frac|dfrac|tfrac|sqrt|binom|begin\{cases\})/', $text)) {
+            $trimmed = trim($text);
+            if (preg_match('/^\\\\(?:frac|dfrac|tfrac|sqrt|binom|begin\{)/', $trimmed)) {
+                $text = '$' . $trimmed . '$';
+            } else {
+                $text = preg_replace_callback(
+                    '/\\\\(?:frac|dfrac|tfrac)\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\}|\\\\sqrt(?:\[[^\]]*\])?\{(?:[^{}]|\{[^{}]*\})*\}/',
+                    fn($m) => '$' . $m[0] . '$',
+                    $text
+                );
+            }
+        }
+
+        $text = str_replace('∠ ', '∠', $text);
+        $text = preg_replace('/[ \t]+/', ' ', $text);
+        return trim($text);
     }
 
     /**
@@ -871,7 +996,7 @@ class PdfQuestionExtractor
 
         // --- Generic Mathematical Cleanup & Formatting ---
         // 1. Reconstruct square root powers like √3 2 + 4 2 -> \sqrt{3^2 + 4^2}
-        $explanation = preg_replace_callback('/√(\d+)\s*2\s*([+\-])\s*(\d+)\s*2/', function ($m) {
+        $explanation = preg_replace_callback('/√(\d+)\s*2\s*([+\-])\s*(\d+)\s*2/u', function ($m) {
             return '$$\\sqrt{' . $m[1] . '^2 ' . $m[2] . ' ' . $m[3] . '^2}$$';
         }, $explanation);
 
@@ -879,8 +1004,8 @@ class PdfQuestionExtractor
         $explanation = preg_replace('/=\s*=\s*=/', '=', $explanation);
         $explanation = preg_replace('/=\s*=/', '=', $explanation);
 
-        // 3. Format bullet points
-        $explanation = preg_replace('/\s*(?:[o▪•]|\([a-z]\))\s+/', "\n• ", $explanation);
+        // 3. Format bullet points (UTF-8 safe, without breaking composition operator f o g or symbols)
+        $explanation = preg_replace('/(?:[ \t]*[▪•][ \t]+|(?:^|\n)\s*(?:o|\([a-z]\))\s+)/u', "\n• ", $explanation);
 
         // 4. Format labeled sections
         $explanation = preg_replace('/(Pernyataan\s*\d+\s*:)/i', "\n\n• **$1** ", $explanation);

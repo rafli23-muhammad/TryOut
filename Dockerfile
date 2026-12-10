@@ -6,6 +6,7 @@ WORKDIR /app
 RUN apk add --no-cache \
     git \
     unzip \
+    poppler-utils \
     sqlite \
     sqlite-dev \
     libzip-dev \

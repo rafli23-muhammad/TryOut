@@ -67,6 +67,11 @@
             <div class="question-row bg-white rounded-3xl p-6 sm:p-7 shadow-sm border-2 border-slate-200/80 space-y-5 transition hover:border-[#1F366A]/40" data-index="{{ $i }}">
                 
                 <!-- Card Header -->
+                @php
+                    $qType = $item['type'] ?? 'pg';
+                    $matrixStmts = $item['statements'] ?? ($qType === 'matrix_tf' && is_array($item['options'] ?? null) ? array_values($item['options']) : []);
+                    $matrixCorrect = is_array($item['correct_answer'] ?? null) ? $item['correct_answer'] : [];
+                @endphp
                 <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
                     <div class="flex items-center space-x-3">
                         <span class="w-9 h-9 rounded-2xl bg-[#1F366A] text-[#FFBE2A] font-black text-sm flex items-center justify-center shadow-sm">
@@ -75,25 +80,34 @@
                         <div class="flex items-center space-x-2">
                             <label class="text-xs font-bold text-slate-600">Tipe Soal:</label>
                             <select name="questions[{{ $i }}][type]" class="q-type px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:ring-2 focus:ring-[#FFBE2A] focus:outline-none">
-                                <option value="pg" {{ ($item['type'] ?? 'pg') === 'pg' ? 'selected' : '' }}>Pilihan Ganda (PG)</option>
-                                <option value="mcma" {{ ($item['type'] ?? '') === 'mcma' ? 'selected' : '' }}>MCMA (Multi-Choice)</option>
-                                <option value="tf" {{ ($item['type'] ?? '') === 'tf' ? 'selected' : '' }}>Benar / Salah (TF)</option>
+                                <option value="pg" {{ $qType === 'pg' ? 'selected' : '' }}>Pilihan Ganda (PG)</option>
+                                <option value="mcma" {{ $qType === 'mcma' ? 'selected' : '' }}>MCMA (Multi-Choice)</option>
+                                <option value="tf" {{ $qType === 'tf' ? 'selected' : '' }}>Benar / Salah (TF)</option>
+                                <option value="matrix_tf" {{ $qType === 'matrix_tf' ? 'selected' : '' }}>Tabel Benar / Salah Majemuk</option>
                             </select>
                         </div>
                     </div>
 
-                    <div class="flex items-center space-x-2">
-                        <label class="text-xs font-bold text-emerald-800">Kunci Jawaban:</label>
-                        <input type="text" name="questions[{{ $i }}][correct_answer]" value="{{ is_array($item['correct_answer']) ? implode(',', $item['correct_answer']) : $item['correct_answer'] }}" class="q-correct w-28 px-3 py-1.5 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-xs font-black text-center text-emerald-900 focus:outline-none">
-                    </div>
+                    @if($qType !== 'matrix_tf')
+                        <div class="flex items-center space-x-2">
+                            <label class="text-xs font-bold text-emerald-800">Kunci Jawaban:</label>
+                            <input type="text" name="questions[{{ $i }}][correct_answer]" value="{{ is_array($item['correct_answer']) ? implode(',', $item['correct_answer']) : $item['correct_answer'] }}" class="q-correct w-28 px-3 py-1.5 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-xs font-black text-center text-emerald-900 focus:outline-none">
+                        </div>
+                    @else
+                        <span class="px-3 py-1 rounded-xl bg-amber-100 text-amber-900 text-[11px] font-bold">Kunci Pernyataan di Bawah</span>
+                    @endif
                 </div>
 
                 <!-- Text Question -->
-                <div>
-                    <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1.5 flex items-center">
+                <div class="space-y-2">
+                    <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider flex items-center">
                         <i class="fa-solid fa-pen-nib mr-1.5 text-amber-500"></i> Pertanyaan Soal:
                     </label>
-                    <textarea name="questions[{{ $i }}][text]" rows="3" class="q-text w-full px-4 py-2.5 rounded-2xl border border-slate-300 text-xs sm:text-sm font-medium leading-relaxed focus:ring-2 focus:ring-[#FFBE2A] focus:border-transparent">{{ $item['text'] }}</textarea>
+                    <textarea name="questions[{{ $i }}][text]" rows="3" oninput="refreshMathPreview({{ $i }})" class="q-text w-full px-4 py-2.5 rounded-2xl border border-slate-300 text-xs sm:text-sm font-medium leading-relaxed focus:ring-2 focus:ring-[#FFBE2A] focus:border-transparent">{{ $item['text'] }}</textarea>
+                    <div class="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs sm:text-sm text-slate-800 leading-relaxed">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 block mb-1"><i class="fa-solid fa-eye mr-1"></i> Pratinjau Tampilan Siswa:</span>
+                        <div id="preview-text-{{ $i }}" class="math-live-preview">{!! nl2br(e($item['text'])) !!}</div>
+                    </div>
                 </div>
 
                 <!-- Question Image / Diagram Section -->
@@ -154,39 +168,67 @@
                     </div>
                 </div>
 
-                <!-- Options -->
-                <div>
-                    <label class="block text-xs font-bold text-slate-600 mb-1.5">Pilihan Jawaban (Opsi A - E):</label>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div class="flex items-center space-x-2">
-                            <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">A</span>
-                            <input type="text" name="questions[{{ $i }}][option_a]" value="{{ $item['options']['A'] ?? '' }}" placeholder="Opsi A" class="q-opt-a w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                <!-- Options / Matrix TF Statements -->
+                @if($qType === 'matrix_tf')
+                    <div class="space-y-2">
+                        <label class="block text-xs font-bold text-slate-600">Daftar Pernyataan & Kunci (Tabel Benar / Salah):</label>
+                        @foreach($matrixStmts as $mIdx => $stmt)
+                            @php $mKey = $matrixCorrect[(string)$mIdx] ?? ($matrixCorrect[$mIdx] ?? 'Benar'); @endphp
+                            <div class="flex items-center gap-2">
+                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">{{ $mIdx + 1 }}</span>
+                                <input type="text" name="questions[{{ $i }}][matrix_statements][{{ $mIdx }}]" value="{{ $stmt }}" class="q-matrix-stmt flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                                <select name="questions[{{ $i }}][correct_matrix][{{ $mIdx }}]" class="px-2.5 py-2 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-xs font-bold text-emerald-900">
+                                    <option value="Benar" {{ strcasecmp($mKey, 'Benar') === 0 ? 'selected' : '' }}>Benar</option>
+                                    <option value="Salah" {{ strcasecmp($mKey, 'Salah') === 0 ? 'selected' : '' }}>Salah</option>
+                                </select>
+                            </div>
+                        @endforeach
+                    </div>
+                @else
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1.5">Pilihan Jawaban (Opsi A - E):</label>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div class="flex items-center space-x-2">
+                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">A</span>
+                                <input type="text" name="questions[{{ $i }}][option_a]" value="{{ $item['options']['A'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi A" class="q-opt-a w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                            </div>
+                            <div class="flex items-center space-x-2">
+                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">B</span>
+                                <input type="text" name="questions[{{ $i }}][option_b]" value="{{ $item['options']['B'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi B" class="q-opt-b w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                            </div>
+                            <div class="flex items-center space-x-2">
+                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">C</span>
+                                <input type="text" name="questions[{{ $i }}][option_c]" value="{{ $item['options']['C'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi C" class="q-opt-c w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                            </div>
+                            <div class="flex items-center space-x-2">
+                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">D</span>
+                                <input type="text" name="questions[{{ $i }}][option_d]" value="{{ $item['options']['D'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi D" class="q-opt-d w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                            </div>
+                            <div class="sm:col-span-2 flex items-center space-x-2">
+                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">E</span>
+                                <input type="text" name="questions[{{ $i }}][option_e]" value="{{ $item['options']['E'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi E" class="q-opt-e w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                            </div>
                         </div>
-                        <div class="flex items-center space-x-2">
-                            <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">B</span>
-                            <input type="text" name="questions[{{ $i }}][option_b]" value="{{ $item['options']['B'] ?? '' }}" placeholder="Opsi B" class="q-opt-b w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
-                        </div>
-                        <div class="flex items-center space-x-2">
-                            <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">C</span>
-                            <input type="text" name="questions[{{ $i }}][option_c]" value="{{ $item['options']['C'] ?? '' }}" placeholder="Opsi C" class="q-opt-c w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
-                        </div>
-                        <div class="flex items-center space-x-2">
-                            <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">D</span>
-                            <input type="text" name="questions[{{ $i }}][option_d]" value="{{ $item['options']['D'] ?? '' }}" placeholder="Opsi D" class="q-opt-d w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
-                        </div>
-                        <div class="sm:col-span-2 flex items-center space-x-2">
-                            <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">E</span>
-                            <input type="text" name="questions[{{ $i }}][option_e]" value="{{ $item['options']['E'] ?? '' }}" placeholder="Opsi E" class="q-opt-e w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                        <div id="preview-opts-{{ $i }}" class="mt-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2 text-xs text-slate-700 flex flex-wrap gap-x-4 gap-y-1 math-live-preview">
+                            @foreach(['A','B','C','D','E'] as $ok)
+                                @if(!empty($item['options'][$ok]))
+                                    <span><b>{{ $ok }}.</b> {{ $item['options'][$ok] }}</span>
+                                @endif
+                            @endforeach
                         </div>
                     </div>
-                </div>
+                @endif
 
                 <!-- Explanation -->
-                <div>
-                    <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider mb-1.5 flex items-center">
+                <div class="space-y-2">
+                    <label class="block text-xs font-bold text-[#1F366A] uppercase tracking-wider flex items-center">
                         <i class="fa-solid fa-lightbulb text-amber-500 mr-1.5"></i> Pembahasan Lengkap & Rumus:
                     </label>
-                    <textarea name="questions[{{ $i }}][explanation]" rows="4" class="q-explanation w-full px-4 py-3 rounded-2xl border-2 border-amber-300 bg-[#FFFDF7] text-xs sm:text-sm font-medium leading-relaxed text-slate-800 focus:ring-2 focus:ring-amber-400 focus:outline-none shadow-sm">{{ $item['explanation'] }}</textarea>
+                    <textarea name="questions[{{ $i }}][explanation]" rows="4" oninput="refreshMathPreview({{ $i }})" class="q-explanation w-full px-4 py-3 rounded-2xl border-2 border-amber-300 bg-[#FFFDF7] text-xs sm:text-sm font-medium leading-relaxed text-slate-800 focus:ring-2 focus:ring-amber-400 focus:outline-none shadow-sm">{{ $item['explanation'] }}</textarea>
+                    <div class="rounded-xl bg-amber-50/70 border border-amber-200/80 px-3.5 py-2.5 text-xs text-slate-800 leading-relaxed">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-amber-800 block mb-1"><i class="fa-solid fa-eye mr-1"></i> Pratinjau Rumus Pembahasan:</span>
+                        <div id="preview-exp-{{ $i }}" class="math-live-preview">{!! nl2br(preg_replace('/\*\*(.*?)\*\*/', '<b>$1</b>', e($item['explanation']))) !!}</div>
+                    </div>
                 </div>
             </div>
         @endforeach
@@ -227,6 +269,61 @@
         updateQuestionImage(index, '');
     }
 
+    function escPreview(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function fmtPreviewHtml(str) {
+        return escPreview(str).replace(/\*\*(.*?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+    }
+
+    function renderKatexBox(el) {
+        if (!el || typeof window.renderMathInElement !== 'function') return;
+        window.renderMathInElement(el, {
+            delimiters: [
+                {left: '$$', right: '$$', display: true},
+                {left: '$', right: '$', display: false},
+                {left: '\\(', right: '\\)', display: false},
+                {left: '\\[', right: '\\]', display: true}
+            ],
+            throwOnError: false
+        });
+    }
+
+    function refreshMathPreview(index) {
+        const row = document.querySelector(`.question-row[data-index="${index}"]`);
+        if (!row) return;
+        const txtEl = row.querySelector('.q-text');
+        const expEl = row.querySelector('.q-explanation');
+        const pTxt = document.getElementById('preview-text-' + index);
+        const pExp = document.getElementById('preview-exp-' + index);
+        const pOpts = document.getElementById('preview-opts-' + index);
+
+        if (pTxt && txtEl) {
+            pTxt.innerHTML = fmtPreviewHtml(txtEl.value);
+            renderKatexBox(pTxt);
+        }
+        if (pExp && expEl) {
+            pExp.innerHTML = fmtPreviewHtml(expEl.value);
+            renderKatexBox(pExp);
+        }
+        if (pOpts) {
+            const parts = [];
+            [['A','.q-opt-a'],['B','.q-opt-b'],['C','.q-opt-c'],['D','.q-opt-d'],['E','.q-opt-e']].forEach(([lbl, sel]) => {
+                const inp = row.querySelector(sel);
+                if (inp && inp.value.trim() !== '') {
+                    parts.push(`<span><b>${lbl}.</b> ${escPreview(inp.value)}</span>`);
+                }
+            });
+            pOpts.innerHTML = parts.join(' ');
+            renderKatexBox(pOpts);
+        }
+    }
+
     // 2. AI Smart Refiner
     async function runAiRefinement() {
         const btn = document.getElementById('btn-ai-refine');
@@ -242,10 +339,10 @@
         const questionsPayload = [];
 
         rows.forEach((row, i) => {
-            const text = row.querySelector('.q-text').value;
-            const explanation = row.querySelector('.q-explanation').value;
-            const correct = row.querySelector('.q-correct').value;
-            const type = row.querySelector('.q-type').value;
+            const text = row.querySelector('.q-text')?.value || '';
+            const explanation = row.querySelector('.q-explanation')?.value || '';
+            const correct = row.querySelector('.q-correct')?.value || '';
+            const type = row.querySelector('.q-type')?.value || 'pg';
 
             questionsPayload.push({
                 index: i,
@@ -254,11 +351,11 @@
                 explanation: explanation,
                 correct_answer: correct,
                 options: {
-                    A: row.querySelector('.q-opt-a').value,
-                    B: row.querySelector('.q-opt-b').value,
-                    C: row.querySelector('.q-opt-c').value,
-                    D: row.querySelector('.q-opt-d').value,
-                    E: row.querySelector('.q-opt-e').value,
+                    A: row.querySelector('.q-opt-a')?.value || '',
+                    B: row.querySelector('.q-opt-b')?.value || '',
+                    C: row.querySelector('.q-opt-c')?.value || '',
+                    D: row.querySelector('.q-opt-d')?.value || '',
+                    E: row.querySelector('.q-opt-e')?.value || '',
                 }
             });
         });
@@ -279,15 +376,16 @@
                 data.questions.forEach((q, i) => {
                     const row = rows[i];
                     if (row) {
-                        row.querySelector('.q-text').value = q.text;
-                        row.querySelector('.q-explanation').value = q.explanation;
+                        if (row.querySelector('.q-text')) row.querySelector('.q-text').value = q.text;
+                        if (row.querySelector('.q-explanation')) row.querySelector('.q-explanation').value = q.explanation;
                         if (q.options) {
-                            if (q.options.A !== undefined) row.querySelector('.q-opt-a').value = q.options.A;
-                            if (q.options.B !== undefined) row.querySelector('.q-opt-b').value = q.options.B;
-                            if (q.options.C !== undefined) row.querySelector('.q-opt-c').value = q.options.C;
-                            if (q.options.D !== undefined) row.querySelector('.q-opt-d').value = q.options.D;
-                            if (q.options.E !== undefined) row.querySelector('.q-opt-e').value = q.options.E;
+                            if (q.options.A !== undefined && row.querySelector('.q-opt-a')) row.querySelector('.q-opt-a').value = q.options.A;
+                            if (q.options.B !== undefined && row.querySelector('.q-opt-b')) row.querySelector('.q-opt-b').value = q.options.B;
+                            if (q.options.C !== undefined && row.querySelector('.q-opt-c')) row.querySelector('.q-opt-c').value = q.options.C;
+                            if (q.options.D !== undefined && row.querySelector('.q-opt-d')) row.querySelector('.q-opt-d').value = q.options.D;
+                            if (q.options.E !== undefined && row.querySelector('.q-opt-e')) row.querySelector('.q-opt-e').value = q.options.E;
                         }
+                        refreshMathPreview(i);
                     }
                 });
 
