@@ -511,7 +511,8 @@ class AdminController extends Controller
                 }
                 fclose($mem);
             } else {
-                $spreadsheet = IOFactory::load($filePath);
+            $spreadsheet = IOFactory::load($filePath);
+                $allSheetRowGroups = [];
                 foreach ($spreadsheet->getAllSheets() as $sIdx => $sheet) {
                     $sheetTitle = $sheet->getTitle();
                     $rawRows = $sheet->toArray(null, true, true, false);
@@ -522,10 +523,11 @@ class AdminController extends Controller
                             $sheetNonEmpty[] = $cleanRow;
                         }
                     }
-                    if ($sIdx === 0 || empty($allRows)) {
-                        $allRows = $sheetNonEmpty;
-                    }
                     if (!empty($sheetNonEmpty)) {
+                        $allSheetRowGroups[] = $sheetNonEmpty;
+                        if (empty($allRows)) {
+                            $allRows = $sheetNonEmpty;
+                        }
                         $allSheetsText[] = "=== Sheet: {$sheetTitle} ===";
                         foreach ($sheetNonEmpty as $r) {
                             $allSheetsText[] = implode(' | ', $r);
@@ -534,19 +536,25 @@ class AdminController extends Controller
                 }
             }
 
-            // Detect header row cleanly across first 5 rows (skipping decorative title rows)
-            $colMap = $this->detectSpreadsheetColumnMap($allRows);
-            $dataRows = $colMap['has_header'] ? array_slice($allRows, $colMap['header_row_index'] + 1) : $allRows;
+            if (empty($allSheetRowGroups ?? null) && !empty($allRows)) {
+                $allSheetRowGroups = [$allRows];
+            }
 
-            // Only run structured positional parsing when header was found OR row explicitly looks like template columns
-            $canParseStructured = $colMap['has_header']
-                || (!empty($dataRows) && in_array(strtolower(trim((string) ($dataRows[0][1] ?? ''))), ['pg', 'mcma', 'tf', 'matrix_tf'], true));
+            foreach (($allSheetRowGroups ?? []) as $sheetRows) {
+                // Detect header row cleanly across first 5 rows (skipping decorative title rows)
+                $colMap = $this->detectSpreadsheetColumnMap($sheetRows);
+                $dataRows = $colMap['has_header'] ? array_slice($sheetRows, $colMap['header_row_index'] + 1) : $sheetRows;
 
-            if ($canParseStructured) {
-                foreach ($dataRows as $row) {
-                    $parsed = $this->parseMappedRowToQuestion($row, $colMap, $packageId, $existingCount + count($importedQuestions) + 1);
-                    if ($parsed) {
-                        $importedQuestions[] = $parsed;
+                // Only run structured positional parsing when header was found OR row explicitly looks like template columns
+                $canParseStructured = $colMap['has_header']
+                    || (!empty($dataRows) && in_array(strtolower(trim((string) ($dataRows[0][1] ?? ''))), ['pg', 'mcma', 'tf', 'matrix_tf'], true));
+
+                if ($canParseStructured) {
+                    foreach ($dataRows as $row) {
+                        $parsed = $this->parseMappedRowToQuestion($row, $colMap, $packageId, $existingCount + count($importedQuestions) + 1);
+                        if ($parsed) {
+                            $importedQuestions[] = $parsed;
+                        }
                     }
                 }
             }
@@ -869,11 +877,9 @@ class AdminController extends Controller
             $usedAiPdf = false;
             $aiError = null;
 
-            // 2. Smart AI gate: use Gemini AI when local parse is missing/incomplete, document has images/scans,
-            // or raw text shows complex formulas/tables/checkboxes (skip unnecessary AI calls on clean text documents)
+            // 2. Use Gemini AI Multimodal on PDF whenever API key is configured (crucial for 2-column, 20-50+ questions, formulas, tables, & scans)
             $shouldUseAi = AiQuestionService::hasApiKey()
-                && ($request->boolean('use_ai_pdf', false)
-                    || $this->shouldUseAiForParsedDocument($parsedQuestions, $rawText, $extractedImages, $isScannedLikely));
+                && ($request->boolean('use_ai_pdf', true) || empty($parsedQuestions) || $isScannedLikely);
 
             if ($shouldUseAi) {
                 $aiResult = AiQuestionService::extractQuestionsFromPdfWithAi($pdfPath, $rawText, $package['title'] ?? '', $extractedImages);
@@ -1062,21 +1068,21 @@ class AdminController extends Controller
             return true;
         }
 
-        // Check for broken equation fonts, replacement glyphs, stacked fractions, or binary table cues
-        if (preg_match('/[\x{FFFD}\x{E000}-\x{F8FF}]/u', $rawText)) {
+        // Word/PDF tables, broken glyphs, or stacked horizontal fraction rules should go to AI
+        if (str_contains($rawText, '|') || preg_match('/[\x{FFFD}\x{E000}-\x{F8FF}]/u', $rawText) || preg_match('/\n\s*[─_—]{3,}\s*\n/u', $rawText)) {
             return true;
         }
 
-        // Multi-line fraction bars or tabular Benar/Salah grids often parse poorly locally
-        if (preg_match('/\n\s*[─_—]{3,}\s*\n/u', $rawText)) {
+        // Verify strict contiguous 1..N numbering with zero gaps or skipped tail numbers
+        $localNums = array_values(array_unique(array_filter(array_map(fn($q) => (int) ($q['number'] ?? 0), $localQuestions), fn($n) => $n > 0)));
+        if (count($localNums) !== count($localQuestions) || max($localNums ?: [0]) !== count($localQuestions)) {
             return true;
         }
 
-        // Check if raw text appears to contain more numbered questions than local parser found
-        if (preg_match_all('/(?:^|\n)\s*(?:Soal\s*)?(\d{1,3})[\.\)]\s+\S/mu', $rawText, $numMatches)) {
+        if (preg_match_all('/(?:^|\n|\s{2,})(?:Soal\s*(?:No\.?\s*)?|No\.?\s*)?(\d{1,3})[\.\)](?:\s*\S)/mu', $rawText, $numMatches)) {
             $rawNums = array_unique(array_map('intval', $numMatches[1] ?? []));
             $validRawNums = array_filter($rawNums, fn($n) => $n >= 1 && $n <= 150);
-            if (!empty($validRawNums) && count($localQuestions) < count($validRawNums)) {
+            if (!empty($validRawNums) && count($localQuestions) < max($validRawNums)) {
                 return true;
             }
         }
@@ -1094,11 +1100,7 @@ class AdminController extends Controller
                 return true;
             }
             if (AiQuestionService::questionNeedsAiRefinement($lq)) {
-                // Only full-doc extract if text/options itself looks malformed; generic explanation alone is handled later if needed
-                $withoutMath = preg_replace('/\$\$[\s\S]*?\$\$|\$[^$\n]+\$/', '', $qText) ?? $qText;
-                if (preg_match('/\\\\(?:frac|sqrt|times|div|le|ge)/', $withoutMath) || preg_match('/[\x{FFFD}\x{E000}-\x{F8FF}]/u', $qText)) {
-                    return true;
-                }
+                return true;
             }
         }
 

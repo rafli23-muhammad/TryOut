@@ -176,7 +176,7 @@ class AiQuestionService
         }
 
         $noisePattern = '/^(?:'
-            . 'daftar\s+isi|kata\s+pengantar|petunjuk\s+(?:umum|pengerjaan|pengisian)|'
+            . 'daftar\s+isi|kata\s+pengantar|petunjuk(?:\s+umum)?(?:\s+(?:pengerjaan|pengisian))?(?:\s+(?:soal|ujian))?|'
             . 'selamat\s+mengerjakan|lembar\s+jawaban|halaman\s+kosong|'
             . 'kunci\s+jawaban(?:\s+dan\s+pembahasan)?|kunci\s+&\s+pembahasan|'
             . 'bimbingan\s+belajar\s+\w+|bimbel\s+cemerlang|'
@@ -184,12 +184,6 @@ class AiQuestionService
             . ')[\.\:\s]*$/iu';
 
         if ($imageIndex === null && empty($cleanOptions) && preg_match($noisePattern, $low)) {
-            return true;
-        }
-
-        // Reject short non-interrogative heading lines with 0 options, 0 statements, and 0 images
-        $hasQuestionPunctuation = str_contains($low, '?') || str_contains($low, '...') || str_contains($low, '…') || str_contains($low, '=');
-        if ($imageIndex === null && empty($cleanOptions) && str_word_count($low) <= 6 && !$hasQuestionPunctuation && !preg_match('/(?:tentukan|hitung|pilih|analisis|simpulkan|berapakah|apakah|manakah|jelaskan|pernyataan)/i', $low)) {
             return true;
         }
 
@@ -598,8 +592,8 @@ class AiQuestionService
             return self::executeBatchedPayloads($apiKey, $batchPayloads, $rawText);
         }
 
-        // Batch very large text documents (> 18,000 chars or > 18 detected numbered questions) cleanly
-        $textChunks = self::splitLargeDocumentText($rawText, 14000, 15);
+        // Batch large text documents (> 10,000 chars or > 12 detected numbered questions) into 10-question chunks
+        $textChunks = self::splitLargeDocumentText($rawText, 10000, 10);
         if (count($textChunks) > 1) {
             $batchPayloads = [];
             foreach ($textChunks as $idx => $chunkStr) {
@@ -657,9 +651,10 @@ class AiQuestionService
         $fileSize = filesize($pdfPath);
         $pageCount = self::getPdfPageCount($pdfPath);
 
-        // For multi-page PDFs (>= 3 pages or > 16MB), split into overlapping 2-3 page PDFs using poppler-utils
-        // so 20, 30, 50+ question booklets extract reliably without output truncation or attention fatigue.
-        if (($pageCount >= 3 || ($fileSize !== false && $fileSize > 16 * 1024 * 1024)) && self::canSplitPdfPages()) {
+        // For dense 2-page PDFs (>=16 questions), multi-page PDFs (>= 3 pages), or > 16MB PDFs,
+        // split into overlapping sub-PDFs using poppler-utils so 20, 30, 50+ questions extract without truncation.
+        $denseTwoPage = ($pageCount === 2 && preg_match_all('/(?:^|\n|\s{2,})(?:Soal\s*(?:No\.?\s*)?|No\.?\s*)?(\d{1,3})[\.\)](?=\s*[^\d\s,\.]|$)/mu', $rawText, $m2) >= 16);
+        if (($pageCount >= 3 || $denseTwoPage || ($fileSize !== false && $fileSize > 16 * 1024 * 1024)) && self::canSplitPdfPages()) {
             $chunkResult = self::extractLargePdfInPageChunks($apiKey, $pdfPath, max(1, $pageCount), $rawText, $packageTitle, $extractedImages);
             if ($chunkResult !== null) {
                 return $chunkResult;
@@ -799,9 +794,9 @@ class AiQuestionService
                 return null;
             }
 
-            // For 3-5 pages use 2-page overlapping windows; for 6+ pages use 3-page overlapping windows (overlap 1 page)
-            $windowSize = count($singlePages) <= 5 ? 2 : 3;
-            $stride = max(1, $windowSize - 1);
+            // For 2 pages use 1-page slices; for 3-5 pages use 2-page overlapping windows; for 6+ pages use 3-page overlapping windows
+            $windowSize = count($singlePages) <= 2 ? 1 : (count($singlePages) <= 5 ? 2 : 3);
+            $stride = count($singlePages) <= 2 ? 1 : max(1, $windowSize - 1);
             $batchPayloads = [];
 
             for ($start = 0, $chunkIdx = 0; $start < count($singlePages); $start += $stride, $chunkIdx++) {
@@ -831,11 +826,8 @@ class AiQuestionService
 
                 $firstPage = $start + 1;
                 $lastPage = min(count($singlePages), $start + count($slice));
-                $orphanHint = $firstPage > 1
-                    ? ' Jika di bagian paling atas halaman ' . $firstPage . ' ada lanjutan soal terpotong tanpa nomor dari halaman sebelumnya, ABAIKAN potongan tersebut dan jangan diberi nomor baru.'
-                    : '';
                 $chunkParts = [
-                    ['text' => self::buildExtractionPrompt("PDF Halaman {$firstPage}-{$lastPage} dari {$totalPages}", $packageTitle) . "\n(Bagian halaman {$firstPage}–{$lastPage}: gunakan nomor halaman asli `page` mulai {$firstPage} dan WAJIB pertahankan nomor soal asli dokumen secara berurutan.{$orphanHint})"],
+                    ['text' => self::buildExtractionPrompt("PDF Halaman {$firstPage}-{$lastPage} dari {$totalPages}", $packageTitle) . "\n(Bagian halaman {$firstPage}–{$lastPage}: gunakan nomor halaman asli `page` mulai {$firstPage} dan WAJIB ekstrak SEMUA soal bernomor yang terlihat pada halaman-halaman ini secara berurutan tanpa ada yang terlewat.)"],
                     [
                         'inline_data' => [
                             'mime_type' => 'application/pdf',
@@ -906,17 +898,17 @@ class AiQuestionService
     /**
      * Split long raw text into overlapping batches cleanly at question-number boundaries.
      */
-    protected static function splitLargeDocumentText(string $rawText, int $maxChars = 14000, int $maxQuestionsPerChunk = 15): array
+    protected static function splitLargeDocumentText(string $rawText, int $maxChars = 10000, int $maxQuestionsPerChunk = 10): array
     {
         $trimmed = trim($rawText);
         if ($trimmed === '') {
             return [];
         }
 
-        preg_match_all('/(?:^|\n)\s*(?:Soal\s*(?:No\.?\s*)?)?\d{1,3}[\.\)]\s+\S/mu', $trimmed, $qMatches, PREG_OFFSET_CAPTURE);
+        preg_match_all('/(?:^|\n)\s*(?:Soal\s*(?:No\.?\s*)?|No\.?\s*)?\d{1,3}[\.\)](?=\s*[^\d\s,\.]|$)/mu', $trimmed, $qMatches, PREG_OFFSET_CAPTURE);
         $offsets = array_map(fn($m) => $m[1], $qMatches[0] ?? []);
 
-        if (mb_strlen($trimmed) <= $maxChars && count($offsets) <= ($maxQuestionsPerChunk + 3)) {
+        if (mb_strlen($trimmed) <= $maxChars && count($offsets) <= ($maxQuestionsPerChunk + 2)) {
             return [$trimmed];
         }
 
@@ -970,7 +962,11 @@ class AiQuestionService
         $failedPayloads = [];
 
         // Run up to 2 concurrent requests per wave so we don't trip free-tier RPM/burst rate limits
-        foreach (array_chunk($batchPayloads, 2) as $wave) {
+        $waves = array_chunk($batchPayloads, 2);
+        foreach ($waves as $wIdx => $wave) {
+            if ($wIdx > 0 && !app()->runningUnitTests()) {
+                usleep(400000);
+            }
             $responses = self::callGeminiBatch($apiKey, $wave, 95);
             foreach ($responses as $rIdx => $res) {
                 if (!empty($res['success'])) {
@@ -996,20 +992,27 @@ class AiQuestionService
             }
         }
 
-        // Retry any failed/empty chunk sequentially once with brief backoff (protects against burst 429)
+        // Retry any failed/malformed chunk sequentially (up to 2 attempts with backoff for 429)
         foreach ($failedPayloads as $fParts) {
-            usleep(600000);
-            $retryRes = self::callGemini($apiKey, $fParts, 95);
-            if (!empty($retryRes['success'])) {
-                $decoded = self::decodeJsonPayload($retryRes['text']);
-                $reportedLastNum = max($reportedLastNum, (int) ($decoded['last_question_number'] ?? 0));
-                if (!empty($decoded['question_numbers_found']) && is_array($decoded['question_numbers_found'])) {
-                    $reportedLastNum = max($reportedLastNum, (int) max(array_map('intval', $decoded['question_numbers_found'])));
+            for ($rTry = 0; $rTry < 2; $rTry++) {
+                if (!app()->runningUnitTests()) {
+                    sleep($rTry === 0 ? 1 : 3);
+                } else {
+                    usleep(100000);
                 }
-                $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
-                if (is_array($rawQuestions)) {
-                    foreach ($rawQuestions as $rq) {
-                        $allRaw[] = $rq;
+                $retryRes = self::callGemini($apiKey, $fParts, 95);
+                if (!empty($retryRes['success'])) {
+                    $decoded = self::decodeJsonPayload($retryRes['text']);
+                    $reportedLastNum = max($reportedLastNum, (int) ($decoded['last_question_number'] ?? 0));
+                    if (!empty($decoded['question_numbers_found']) && is_array($decoded['question_numbers_found'])) {
+                        $reportedLastNum = max($reportedLastNum, (int) max(array_map('intval', $decoded['question_numbers_found'])));
+                    }
+                    $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
+                    if (is_array($rawQuestions) && !empty($rawQuestions)) {
+                        foreach ($rawQuestions as $rq) {
+                            $allRaw[] = $rq;
+                        }
+                        break;
                     }
                 }
             }
@@ -1024,23 +1027,29 @@ class AiQuestionService
             ];
         }
 
-        // Check if any numbers are still missing across all batches and recover against the FULL document/chunks
-        $missingNums = self::detectMissingQuestionNumbers($normalized, $rawText, $reportedLastNum);
-        if (!empty($missingNums)) {
-            $fullDocParts = null;
-            if ($fullPdfPath && file_exists($fullPdfPath) && filesize($fullPdfPath) <= 18 * 1024 * 1024) {
-                $fullDocParts = [
-                    ['text' => self::buildExtractionPrompt('PDF (.pdf)')],
-                    ['inline_data' => ['mime_type' => 'application/pdf', 'data' => base64_encode((string) file_get_contents($fullPdfPath))]],
-                ];
-                $fullDocParts = self::appendLabeledDiagramCandidates($fullDocParts, $extractedImages);
-            } elseif (trim($rawText) !== '') {
-                $fullDocParts = [
-                    ['text' => self::buildExtractionPrompt('Dokumen')],
-                    ['text' => "Konten teks lengkap:\n\n" . mb_substr($rawText, 0, 120000)],
-                ];
+        // Up to 2 targeted recovery rounds if any question numbers are missing across all batches
+        $fullDocParts = null;
+        for ($recRound = 0; $recRound < 2; $recRound++) {
+            $missingNums = self::detectMissingQuestionNumbers($normalized, $rawText, $reportedLastNum);
+            if (empty($missingNums)) {
+                break;
+            }
+            if ($fullDocParts === null) {
+                if ($fullPdfPath && file_exists($fullPdfPath) && filesize($fullPdfPath) <= 18 * 1024 * 1024) {
+                    $fullDocParts = [
+                        ['text' => self::buildExtractionPrompt('PDF (.pdf)')],
+                        ['inline_data' => ['mime_type' => 'application/pdf', 'data' => base64_encode((string) file_get_contents($fullPdfPath))]],
+                    ];
+                    $fullDocParts = self::appendLabeledDiagramCandidates($fullDocParts, $extractedImages);
+                } elseif (trim($rawText) !== '') {
+                    $fullDocParts = [
+                        ['text' => self::buildExtractionPrompt('Dokumen')],
+                        ['text' => "Konten teks lengkap:\n\n" . mb_substr($rawText, 0, 120000)],
+                    ];
+                }
             }
 
+            $prevCount = count($normalized);
             $recoveryBase = $fullDocParts ?: end($batchPayloads);
             $recoveryPayloads = [];
             foreach (array_slice(array_chunk($missingNums, 10), 0, 5) as $missGroup) {
@@ -1061,6 +1070,9 @@ class AiQuestionService
                         }
                     }
                 }
+            }
+            if (count($normalized) <= $prevCount) {
+                break;
             }
         }
 
@@ -1094,32 +1106,38 @@ class AiQuestionService
         $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
         $normalized = is_array($rawQuestions) ? self::normalizeAiQuestions($rawQuestions) : [];
 
-        if (!empty($normalized)) {
+        // Up to 2 targeted recovery rounds when numbers are still missing (handles 30+ questions in single-call PDFs)
+        for ($recRound = 0; $recRound < 2 && !empty($normalized); $recRound++) {
             $missingNums = self::detectMissingQuestionNumbers($normalized, $rawText, $reportedLastNum);
-            if (!empty($missingNums)) {
-                $recoveryPayloads = [];
-                foreach (array_slice(array_chunk($missingNums, 10), 0, 5) as $missGroup) {
-                    $missingStr = implode(', ', $missGroup);
-                    $recoveryParts = $parts;
-                    $recoveryParts[] = [
-                        'text' => "PEMERIKSAAN KELENGKAPAN: Ekstraksi sebelumnya belum menyertakan nomor soal berikut: {$missingStr}. "
-                            . "Periksa ulang SELURUH halaman dokumen (kolom kiri, kolom kanan, tabel Benar/Salah majemuk, pilihan kotak centang, dan halaman terakhir), "
-                            . "lalu ekstrak HANYA soal nomor [{$missingStr}] yang BENAR-BENAR ADA pada naskah dalam JSON `{\"questions\":[...]}`. Jangan mengarang soal jika nomor tersebut tidak ada.",
-                    ];
-                    $recoveryPayloads[] = $recoveryParts;
-                }
+            if (empty($missingNums)) {
+                break;
+            }
+            $prevCount = count($normalized);
+            $recoveryPayloads = [];
+            foreach (array_slice(array_chunk($missingNums, 10), 0, 5) as $missGroup) {
+                $missingStr = implode(', ', $missGroup);
+                $recoveryParts = $parts;
+                $recoveryParts[] = [
+                    'text' => "PEMERIKSAAN KELENGKAPAN: Ekstraksi sebelumnya belum menyertakan nomor soal berikut: {$missingStr}. "
+                        . "Periksa ulang SELURUH halaman dokumen (kolom kiri, kolom kanan, tabel Benar/Salah majemuk, pilihan kotak centang, dan halaman terakhir), "
+                        . "lalu ekstrak HANYA soal nomor [{$missingStr}] yang BENAR-BENAR ADA pada naskah dalam JSON `{\"questions\":[...]}`. Jangan mengarang soal jika nomor tersebut tidak ada.",
+                ];
+                $recoveryPayloads[] = $recoveryParts;
+            }
 
-                foreach (array_chunk($recoveryPayloads, 2) as $recWave) {
-                    foreach (self::callGeminiBatch($apiKey, $recWave, 85) as $recRes) {
-                        if (!empty($recRes['success'])) {
-                            $recDecoded = self::decodeJsonPayload($recRes['text']);
-                            $recRaw = $recDecoded['questions'] ?? (is_array($recDecoded) && isset($recDecoded[0]) ? $recDecoded : []);
-                            if (is_array($recRaw) && !empty($recRaw)) {
-                                $normalized = self::normalizeAiQuestions(array_merge($normalized, $recRaw));
-                            }
+            foreach (array_chunk($recoveryPayloads, 2) as $recWave) {
+                foreach (self::callGeminiBatch($apiKey, $recWave, 85) as $recRes) {
+                    if (!empty($recRes['success'])) {
+                        $recDecoded = self::decodeJsonPayload($recRes['text']);
+                        $recRaw = $recDecoded['questions'] ?? (is_array($recDecoded) && isset($recDecoded[0]) ? $recDecoded : []);
+                        if (is_array($recRaw) && !empty($recRaw)) {
+                            $normalized = self::normalizeAiQuestions(array_merge($normalized, $recRaw));
                         }
                     }
                 }
+            }
+            if (count($normalized) <= $prevCount) {
+                break;
             }
         }
 
@@ -1149,7 +1167,7 @@ class AiQuestionService
 
         // Detect sequential question numbers present in rawText (if text layer exists)
         $textMax = 0;
-        if (trim($rawText) !== '' && preg_match_all('/(?:^|\n|\s{2,})(?:Soal\s*(?:No\.?\s*)?|No\.?\s*)?(\d{1,3})[\.\)](?:\s|$)/mu', $rawText, $m)) {
+        if (trim($rawText) !== '' && preg_match_all('/(?:^|\n|\s{2,})(?:Soal\s*(?:No\.?\s*)?|No\.?\s*)?(\d{1,3})[\.\)](?=\s*[^\d\s,\.]|$)/mu', $rawText, $m)) {
             $candidates = array_values(array_unique(array_map('intval', $m[1])));
             sort($candidates);
             // Count contiguous sequence from 1 (allowing gaps up to 10 when many questions exist) to ignore years like 2024

@@ -2220,6 +2220,89 @@ class CemerlangTryoutTest extends TestCase
         $this->assertStringContainsString('Subtes A nomor 1', $res2['questions'][0]['text']);
         $this->assertStringContainsString('Subtes B nomor 1', $res2['questions'][5]['text']);
     }
+
+    public function test_multi_round_30_question_recovery_and_multisheet_excel(): void
+    {
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestMultiRound30Key');
+
+        // 1. Two-round recovery: Pass 1 returns 1..19 (+ 1 short real TF question),
+        // Recovery Round 1 gets 20..26, Recovery Round 2 gets 27..30 -> must return all 30!
+        $makeItems = function (int $from, int $to): array {
+            $out = [];
+            for ($n = $from; $n <= $to; $n++) {
+                if ($n === 3) {
+                    $out[] = [
+                        'number' => 3,
+                        'type' => 'tf',
+                        'text' => 'Bumi mengelilingi matahari.',
+                        'correct_answer' => 'Benar',
+                        'explanation' => 'Fakta astronomi.',
+                    ];
+                } else {
+                    $out[] = [
+                        'number' => $n,
+                        'type' => 'pg',
+                        'text' => "Soal uji lengkap nomor {$n} dari 30?",
+                        'options' => ['A' => '10', 'B' => '20'],
+                        'correct_answer' => 'A',
+                        'explanation' => "Penjelasan lengkap soal nomor {$n} ini sudah sangat jelas dan memadai.",
+                    ];
+                }
+            }
+            return $out;
+        };
+
+        $raw30Text = implode("\n", array_map(fn($n) => "{$n}.Soal uji nomor {$n} A. 10 B. 20", range(1, 30)));
+
+        // Test batch chunking across 4 waves + missing tail recovery:
+        // Chunks: 0 (1..10), 1 (10..19), 2 (20..26), 3 ([] -> retried or recovered) -> Recovery gets 27..30 -> all 30!
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::sequence()
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 10, 'questions' => $makeItems(1, 10)])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 19, 'questions' => $makeItems(10, 19)])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 26, 'questions' => $makeItems(20, 26)])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 30, 'questions' => []])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['questions' => $makeItems(27, 30)])]]]]]], 200),
+        ]);
+
+        $res = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi($raw30Text, 'PDF (.pdf)');
+        $this->assertTrue($res['success']);
+        $this->assertCount(30, $res['questions']);
+        $this->assertEquals(range(1, 30), array_column($res['questions'], 'number'));
+        $this->assertEquals('tf', $res['questions'][2]['type']);
+        $this->assertEquals('Bumi mengelilingi matahari.', $res['questions'][2]['text']);
+
+        // 2. Multi-sheet Excel (.xlsx) with 15 questions on Sheet1 + 15 questions on Sheet2 -> 30 imported
+        $xlsxPath = tempnam(sys_get_temp_dir(), 'multi30_') . '.xlsx';
+        $ss = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $sheet1 = $ss->getActiveSheet();
+        $sheet1->setTitle('Bagian 1');
+        $headers = ['No', 'Tipe Soal', 'Pertanyaan', 'Opsi A', 'Opsi B', 'Kunci Jawaban', 'Pembahasan'];
+        $sheet1->fromArray($headers, null, 'A1');
+        for ($i = 1; $i <= 15; $i++) {
+            $sheet1->fromArray([$i, 'PG', "Excel bagian 1 soal {$i}?", '10', '20', 'A', "Pembahasan lengkap soal {$i} bagian pertama."], null, 'A' . ($i + 1));
+        }
+        $sheet2 = $ss->createSheet();
+        $sheet2->setTitle('Bagian 2');
+        $sheet2->fromArray($headers, null, 'A1');
+        for ($i = 16; $i <= 30; $i++) {
+            $sheet2->fromArray([$i, 'PG', "Excel bagian 2 soal {$i}?", '10', '20', 'B', "Pembahasan lengkap soal {$i} bagian kedua."], null, 'A' . ($i - 14));
+        }
+        (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($ss))->save($xlsxPath);
+
+        $beforeCount = collect(TryoutDataStore::read()['questions'])->where('package_id', 'pkg_utbk_2026')->count();
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+        $xlsxUpload = new \Illuminate\Http\UploadedFile($xlsxPath, '30_multisheet.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
+        $impRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/import-excel', [
+            'excel_file' => $xlsxUpload,
+            'ai_refine' => '1',
+        ]);
+        $impRes->assertRedirect('/admin/packages/pkg_utbk_2026/questions');
+        @unlink($xlsxPath);
+
+        $afterCount = collect(TryoutDataStore::read()['questions'])->where('package_id', 'pkg_utbk_2026')->count();
+        $this->assertEquals(30, $afterCount - $beforeCount);
+    }
 }
 
 
