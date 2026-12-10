@@ -1463,6 +1463,63 @@ class CemerlangTryoutTest extends TestCase
         $this->assertCount(2, $saved['statements']);
         $this->assertEquals(['0' => 'Benar', '1' => 'Salah'], $saved['correct_answer']);
     }
+
+    public function test_ai_recovers_missing_question_numbers_and_sorts_1_to_12_in_exact_order(): void
+    {
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestRecoveryKey');
+
+        // Build raw text containing 12 numbered questions
+        $rawLines = [];
+        for ($n = 1; $n <= 12; $n++) {
+            $rawLines[] = "{$n}. Pertanyaan nomor {$n} tentang matematika? A. 1 B. 2 C. 3";
+        }
+        $rawText = implode("\n", $rawLines);
+
+        // Simulate pass 1 returning only 8 out-of-order questions (skipping 5, 10, 11, 12),
+        // and pass 2 recovering the missing 4 questions.
+        $pass1Payload = ['questions' => []];
+        foreach ([4, 1, 3, 2, 8, 6, 9, 7] as $n) {
+            $pass1Payload['questions'][] = [
+                'number' => $n,
+                'type' => 'pg',
+                'text' => "Soal nomor {$n}",
+                'options' => ['A' => '1', 'B' => '2'],
+                'correct_answer' => 'A',
+                'explanation' => "Pembahasan nomor {$n}",
+            ];
+        }
+
+        $pass2Payload = ['questions' => []];
+        foreach ([12, 5, 11, 10] as $n) {
+            $pass2Payload['questions'][] = [
+                'number' => $n,
+                'type' => 'matrix_tf',
+                'text' => "Soal tabel nomor {$n}",
+                'statements' => ["Pernyataan {$n}A", "Pernyataan {$n}B"],
+                'correct_answer' => ['0' => 'Benar', '1' => 'Salah'],
+                'explanation' => "Pembahasan tabel nomor {$n}",
+            ];
+        }
+
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::sequence()
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode($pass1Payload)]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode($pass2Payload)]]]]]], 200),
+        ]);
+
+        $res = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi($rawText, 'PDF (.pdf)');
+        $this->assertTrue($res['success']);
+        $this->assertCount(12, $res['questions']);
+        $this->assertEquals(range(1, 12), array_column($res['questions'], 'number'));
+        $this->assertEquals('matrix_tf', $res['questions'][4]['type']);  // Soal 5
+        $this->assertEquals('matrix_tf', $res['questions'][11]['type']); // Soal 12
+
+        // Checkbox glyph options also parse in local stream parser
+        $checkboxText = "9. Pada pukul berapa populasi stabil?\n☐ 10.00\n☐ 12.00\n☐ 14.00\nKunci: B";
+        $parsedCb = \App\Services\PdfQuestionExtractor::parseQuestionsStream($checkboxText, 'pkg_utbk_2026');
+        $this->assertCount(1, $parsedCb);
+        $this->assertEquals('12.00', $parsedCb[0]['options']['B'] ?? null);
+    }
 }
 
 

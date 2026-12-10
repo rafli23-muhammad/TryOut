@@ -258,7 +258,7 @@ class PdfQuestionExtractor
                 }
             }
 
-            $isTwoColumn = ($strictLeftCount >= 2 && $strictRightCount >= 2 && $spanningCount <= 2);
+            $isTwoColumn = ($strictLeftCount >= 2 && $strictRightCount >= 2 && ($strictLeftCount + $strictRightCount) > $spanningCount);
 
             if ($isTwoColumn) {
                 $left = array_values(array_filter($blocks, fn($b) => $b['xMax'] <= $mid + 25));
@@ -410,6 +410,7 @@ class PdfQuestionExtractor
         }
         unset($q);
 
+        usort($questions, fn($a, $b) => ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0)));
         return $questions;
     }
 
@@ -423,6 +424,8 @@ class PdfQuestionExtractor
             $q['page'] = 1;
             $q['image'] = $diagrams[$idx]['url'] ?? null;
         }
+        unset($q);
+        usort($questions, fn($a, $b) => ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0)));
         return $questions;
     }
 
@@ -531,12 +534,21 @@ class PdfQuestionExtractor
                 continue;
             }
 
-            // 2. Detect Options: A. / A) / (A) / a.
+            // 2. Detect Options: A. / A) / (A) / a. OR checkbox glyphs (☐ / □ / \u{F0A0})
             if (preg_match('/^\(?([A-Ea-e])[\.\)]\s*(.*)$/', $trimmed, $optMatch)) {
                 $letter = strtoupper($optMatch[1]);
                 $currentQ['options'][$letter] = trim($optMatch[2]);
                 $currentSection = 'option_' . $letter;
                 continue;
+            }
+            if (preg_match('/^(?:☐|□|▢|\x{F0A0}|\x{2610}|\x{25A1})\s+(.+)$/u', $trimmed, $chkMatch)) {
+                $nextIdx = count($currentQ['options']);
+                if ($nextIdx < 5) {
+                    $letter = chr(65 + $nextIdx);
+                    $currentQ['options'][$letter] = trim($chkMatch[1]);
+                    $currentSection = 'option_' . $letter;
+                    continue;
+                }
             }
 
             // 3. Detect True/False question
