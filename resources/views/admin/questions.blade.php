@@ -92,7 +92,7 @@
 
                 <!-- Text -->
                 <div class="text-sm font-semibold text-slate-800 leading-relaxed mb-4">
-                    {!! nl2br(e($q['text'])) !!}
+                    {!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($q['text'], true) !!}
                 </div>
 
                 <!-- Options / Matrix Statements -->
@@ -141,7 +141,7 @@
                         <i class="fa-solid fa-lightbulb text-[#FFBE2A] mr-1.5 text-sm"></i> Pembahasan Lengkap & Rumus:
                     </b>
                     <div class="font-normal text-slate-700 space-y-1.5 math-content">
-                        {!! nl2br(preg_replace('/\*\*(.*?)\*\*/', '<b>$1</b>', e($q['explanation'] ?? 'Tidak ada pembahasan.'))) !!}
+                        {!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($q['explanation'] ?? 'Tidak ada pembahasan.', true) !!}
                     </div>
                 </div>
             </div>

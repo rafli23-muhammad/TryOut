@@ -317,7 +317,7 @@
                             <img src="{{ asset($q['image']) }}" alt="Ilustrasi Soal {{ $index + 1 }}" class="w-full max-h-80 object-contain rounded-xl bg-white">
                         </div>
                     @endif
-                    {!! nl2br(e($q['text'])) !!}
+                    {!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($q['text'], true) !!}
                 </div>
 
                 <!-- Answer Options & Choices -->
@@ -458,7 +458,7 @@
                         </span>
                     </div>
                     <div class="text-slate-800 leading-relaxed font-normal math-content space-y-2">
-                        {!! nl2br(preg_replace('/\*\*(.*?)\*\*/', '<b>$1</b>', e($q['explanation'] ?? 'Pembahasan belum tersedia untuk soal ini.'))) !!}
+                        {!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($q['explanation'] ?? 'Pembahasan belum tersedia untuk soal ini.', true) !!}
                     </div>
                 </div>
             </div>

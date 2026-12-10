@@ -660,20 +660,48 @@ class PdfQuestionExtractor
         $text = str_replace(["\u{27F9}", "\u{21D2}"], ' ⟹ ', $text);
         $text = str_replace(["\u{22C5}", "\u{2219}"], ' · ', $text);
 
-        // Replace Mathematical Italic characters (U+1D434 to U+1D467)
-        // A-Z
+        // Windows Symbol / Equation PUA glyphs commonly emitted by older Word/PDF equation fonts
+        $symbolPua = [
+            "\u{F0D0}" => '∠',
+            "\u{F0B4}" => '×',
+            "\u{F0B8}" => '÷',
+            "\u{F0B1}" => '±',
+            "\u{F0A3}" => '≤',
+            "\u{F0B3}" => '≥',
+            "\u{F0B9}" => '≠',
+            "\u{F0CE}" => '∈',
+            "\u{F0C7}" => '∩',
+            "\u{F0C8}" => '∪',
+            "\u{F0D6}" => '√',
+            "\u{F0B0}" => '°',
+            "\u{F061}" => 'α',
+            "\u{F062}" => 'β',
+            "\u{F070}" => 'π',
+            "\u{F071}" => 'θ',
+        ];
+        $text = strtr($text, $symbolPua);
+
+        // Mathematical Italic & Mathematical Bold letters (U+1D400 - U+1D467)
         $mathItalicCaps = [
             '𝐴'=>'A', '𝐵'=>'B', '𝐶'=>'C', '𝐷'=>'D', '𝐸'=>'E', '𝐹'=>'F', '𝐺'=>'G', '𝐻'=>'H',
             '𝐼'=>'I', '𝐽'=>'J', '𝐾'=>'K', '𝐿'=>'L', '𝑀'=>'M', '𝑁'=>'N', '𝑂'=>'O', '𝑃'=>'P',
             '𝑄'=>'Q', '𝑅'=>'R', '𝑆'=>'S', '𝑇'=>'T', '𝑈'=>'U', '𝑉'=>'V', '𝑊'=>'W', '𝑋'=>'X',
-            '𝑌'=>'Y', '𝑍'=>'Z'
+            '𝑌'=>'Y', '𝑍'=>'Z',
+            '𝐀'=>'A', '𝐁'=>'B', '𝐂'=>'C', '𝐃'=>'D', '𝐄'=>'E', '𝐅'=>'F', '𝐆'=>'G', '𝐇'=>'H',
+            '𝐈'=>'I', '𝐉'=>'J', '𝐊'=>'K', '𝐋'=>'L', '𝐌'=>'M', '𝐍'=>'N', '𝐎'=>'O', '𝐏'=>'P',
+            '𝐐'=>'Q', '𝐑'=>'R', '𝐒'=>'S', '𝐓'=>'T', '𝐔'=>'U', '𝐕'=>'V', '𝐖'=>'W', '𝐗'=>'X',
+            '𝐘'=>'Y', '𝐙'=>'Z',
         ];
         // a-z
         $mathItalicLower = [
             '𝑎'=>'a', '𝑏'=>'b', '𝑐'=>'c', '𝑑'=>'d', '𝑒'=>'e', '𝑓'=>'f', '𝑔'=>'g', 'ℎ'=>'h',
             '𝑖'=>'i', '𝑗'=>'j', '𝑘'=>'k', '𝑙'=>'l', '𝑚'=>'m', '𝑛'=>'n', '𝑜'=>'o', '𝑝'=>'p',
             '𝑞'=>'q', '𝑟'=>'r', '𝑠'=>'s', '𝑡'=>'t', '𝑢'=>'u', '𝑣'=>'v', '𝑤'=>'w', '𝑥'=>'x',
-            '𝑦'=>'y', '𝑧'=>'z'
+            '𝑦'=>'y', '𝑧'=>'z',
+            '𝐚'=>'a', '𝐛'=>'b', '𝐜'=>'c', '𝐝'=>'d', '𝐞'=>'e', '𝐟'=>'f', '𝐠'=>'g', '𝐡'=>'h',
+            '𝐢'=>'i', '𝐣'=>'j', '𝐤'=>'k', '𝐥'=>'l', '𝐦'=>'m', '𝐧'=>'n', '𝐨'=>'o', '𝐩'=>'p',
+            '𝐪'=>'q', '𝐫'=>'r', '𝐬'=>'s', '𝐭'=>'t', '𝐮'=>'u', '𝐯'=>'v', '𝐰'=>'w', '𝐱'=>'x',
+            '𝐲'=>'y', '𝐳'=>'z',
         ];
 
         $text = strtr($text, $mathItalicCaps);
@@ -766,6 +794,10 @@ class PdfQuestionExtractor
         // Strip any internal diagram markers if left behind
         $text = preg_replace('/\[\[DOCX_IMG_ID:\d+\]\]|\[Gambar\s+image_index=\d+\]/i', '', $text);
 
+        // Normalize \(...\) and \[...\] to $...$ and $$...$$ consistently
+        $text = preg_replace('/\\\\\(\s*(.*?)\s*\\\\\)/s', '$$1$', $text);
+        $text = preg_replace('/\\\\\[\s*(.*?)\s*\\\\\]/s', '$$$$1$$$$', $text);
+
         // Unwrap \text{...} / \mathrm{...} when it only holds plain words/units
         $text = preg_replace('/\\\\(?:text|mathrm|textbf)\{([^{}]+)\}/', '$1', $text);
 
@@ -802,6 +834,7 @@ class PdfQuestionExtractor
             '\perp' => '⊥',
             '\parallel' => '∥',
             '\infty' => '∞',
+            '^{\circ}' => '°',
             '^\circ' => '°',
             '\circ' => '°',
             '\rightarrow' => '→',
@@ -844,23 +877,57 @@ class PdfQuestionExtractor
             return $inner;
         }, $text);
 
-        // If bare mixed/stacked fraction (e.g. 1\frac{1}{5}, \frac{a}{b}) or \sqrt{...} appears outside $...$, wrap it in $...$ so KaTeX renders it
-        if (!str_contains($text, '$') && preg_match('/\\\\(?:frac|dfrac|tfrac|sqrt|binom|begin\{cases\})/', $text)) {
+        // If bare mixed/stacked fraction (e.g. 1\frac{1}{5}, \frac{a}{b}), \sqrt{...}, matrix/cases, limit/sum/int appears outside $...$, wrap it in $...$ so KaTeX renders it
+        if (!str_contains($text, '$') && preg_match('/\\\\(?:frac|dfrac|tfrac|sqrt|binom|begin\{(?:cases|pmatrix|bmatrix|matrix|aligned)\}|lim_|sum_|int_|overline\{|vec\{)/', $text)) {
             $trimmed = trim($text);
-            if (preg_match('/^(?:\d+\s*)?\\\\(?:frac|dfrac|tfrac|sqrt|binom|begin\{)/', $trimmed)) {
+            if (preg_match('/^(?:\d+\s*)?\\\\(?:frac|dfrac|tfrac|sqrt|binom|begin\{|lim_|sum_|int_|overline\{|vec\{)/', $trimmed)) {
                 $text = '$' . $trimmed . '$';
             } else {
                 $text = preg_replace_callback(
-                    '/(?:\d+\s*)?\\\\(?:frac|dfrac|tfrac)\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\}|\\\\sqrt(?:\[[^\]]*\])?\{(?:[^{}]|\{[^{}]*\})*\}/',
+                    '/(?:\d+\s*)?\\\\(?:frac|dfrac|tfrac|binom)\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\}|\\\\(?:sqrt(?:\[[^\]]*\])?|overline|vec)\{(?:[^{}]|\{[^{}]*\})*\}|\\\\begin\{(?:cases|pmatrix|bmatrix|matrix|aligned)\}[\s\S]*?\\\\end\{(?:cases|pmatrix|bmatrix|matrix|aligned)\}/',
                     fn($m) => '$' . trim($m[0]) . '$',
                     $text
                 );
             }
         }
 
+        // Collapse internal line breaks inside $$...$$ / $...$ so nl2br never splits KaTeX across DOM text nodes
+        $text = preg_replace_callback('/\$\$([\s\S]*?)\$\$|(?<!\$)\$(?!\$)([^$\n]*\n[^$]*?)(?<!\$)\$(?!\$)/', function ($m) {
+            $isDisplay = str_starts_with($m[0], '$$');
+            $inner = trim(preg_replace('/\s*\r?\n\s*/', ' ', $isDisplay ? $m[1] : $m[2]));
+            return $isDisplay ? ('$$' . $inner . '$$') : ('$' . $inner . '$');
+        }, $text);
+
         $text = str_replace('∠ ', '∠', $text);
         $text = preg_replace('/[ \t]+/', ' ', $text);
         return trim($text);
+    }
+
+    /**
+     * Render text with HTML escaping, safe bold outside math blocks, and newline-safe KaTeX delimiters.
+     */
+    public static function renderSafeMathHtml(string $text, bool $allowBold = false): string
+    {
+        if (trim($text) === '') {
+            return '';
+        }
+
+        // Protect $$...$$ and $...$ math spans while flattening any newlines inside them so KaTeX auto-render never breaks on <br>
+        $placeholders = [];
+        $protected = preg_replace_callback('/\$\$[\s\S]*?\$\$|(?<!\$)\$(?!\$)[^\n$]+?(?<!\$)\$(?!\$)/', function ($m) use (&$placeholders) {
+            $key = '@@KATEX_MATH_' . count($placeholders) . '@@';
+            $flat = preg_replace('/\s*\r?\n\s*/', ' ', $m[0]);
+            $placeholders[$key] = htmlspecialchars($flat, ENT_QUOTES, 'UTF-8');
+            return $key;
+        }, $text);
+
+        $escaped = htmlspecialchars((string) $protected, ENT_QUOTES, 'UTF-8');
+        if ($allowBold) {
+            $escaped = preg_replace('/\*\*(.*?)\*\*/', '<b>$1</b>', $escaped);
+        }
+        $html = nl2br($escaped);
+
+        return strtr($html, $placeholders);
     }
 
     /**

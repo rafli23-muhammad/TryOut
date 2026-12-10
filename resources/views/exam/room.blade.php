@@ -465,9 +465,17 @@
     }
 
     function formatMathHtml(str) {
-        return escapeHtml(str)
-            .replace(/\*\*(.*?)\*\*/g, '<b>$1</b>')
-            .replace(/\n/g, '<br>');
+        const placeholders = [];
+        const safeProtected = String(str ?? '').replace(/\$\$[\s\S]*?\$\$|\$[^\n$]+?\$/g, (m) => {
+            const key = `@@KM${placeholders.length}@@`;
+            placeholders.push(escapeHtml(m.replace(/\s*\r?\n\s*/g, ' ')));
+            return key;
+        });
+        let html = escapeHtml(safeProtected).replace(/\*\*(.*?)\*\*/g, '<b>$1</b>').replace(/\r?\n/g, '<br>');
+        placeholders.forEach((val, idx) => {
+            html = html.replace(`@@KM${idx}@@`, val);
+        });
+        return html;
     }
 
     function triggerMathRender(el) {

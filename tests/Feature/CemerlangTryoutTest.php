@@ -1798,6 +1798,34 @@ class CemerlangTryoutTest extends TestCase
         $badWordRes->assertSessionHas('error');
         @unlink($badWordPath);
     }
+
+    public function test_all_math_formula_types_render_cleanly_including_symbol_pua_and_multiline_cases(): void
+    {
+        $refined = \App\Services\PdfQuestionExtractor::aiRefineQuestion([
+            'number' => 11,
+            'type' => 'pg',
+            'text' => "Diketahui \u{F0D0}BAD = 70^{\circ}, H_2O, serta sistem:\n" . '\[\begin{cases} x + 2y \le 8 \\ 3x + 2y \le 12 \end{cases}\]',
+            'options' => [
+                'A' => '\lim_{x \to 2} \frac{x^2 - 4}{x - 2}',
+                'B' => '\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \end{pmatrix}',
+                'C' => '\(90^{\circ}\)',
+            ],
+            'correct_answer' => 'A',
+            'explanation' => "**Langkah:**\n" . "\$\$\\begin{cases}\nx + 2y = 8 \\\\\n3x + 2y = 12\n\\end{cases}\$\$",
+        ]);
+
+        $this->assertStringContainsString('∠BAD = 70°', $refined['text']);
+        $this->assertStringContainsString('$$\begin{cases}', $refined['text']);
+        $this->assertStringContainsString('$\lim_{x → 2} \frac{x^2 - 4}{x - 2}$', $refined['options']['A']);
+        $this->assertStringContainsString('$\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \end{pmatrix}$', $refined['options']['B']);
+        $this->assertEquals('90°', $refined['options']['C']);
+
+        // renderSafeMathHtml collapses newlines inside $$...$$ so <br> never breaks KaTeX auto-render, while converting outside \n to <br>
+        $html = \App\Services\PdfQuestionExtractor::renderSafeMathHtml($refined['explanation'], true);
+        $this->assertStringContainsString('<b>Langkah:</b><br />', $html);
+        $this->assertStringContainsString('$$\begin{cases} x + 2y = 8 \\\\ 3x + 2y = 12 \end{cases}$$', $html);
+        $this->assertStringNotContainsString("\n", explode('$$', $html)[1]);
+    }
 }
 
 

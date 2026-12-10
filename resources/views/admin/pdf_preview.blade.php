@@ -106,7 +106,7 @@
                     <textarea name="questions[{{ $i }}][text]" rows="3" oninput="refreshMathPreview({{ $i }})" class="q-text w-full px-4 py-2.5 rounded-2xl border border-slate-300 text-xs sm:text-sm font-medium leading-relaxed focus:ring-2 focus:ring-[#FFBE2A] focus:border-transparent">{{ $item['text'] }}</textarea>
                     <div class="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs sm:text-sm text-slate-800 leading-relaxed">
                         <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 block mb-1"><i class="fa-solid fa-eye mr-1"></i> Pratinjau Tampilan Siswa:</span>
-                        <div id="preview-text-{{ $i }}" class="math-live-preview">{!! nl2br(e($item['text'])) !!}</div>
+                        <div id="preview-text-{{ $i }}" class="math-live-preview">{!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($item['text'], true) !!}</div>
                     </div>
                 </div>
 
@@ -242,7 +242,7 @@
                     <textarea name="questions[{{ $i }}][explanation]" rows="4" oninput="refreshMathPreview({{ $i }})" class="q-explanation w-full px-4 py-3 rounded-2xl border-2 border-amber-300 bg-[#FFFDF7] text-xs sm:text-sm font-medium leading-relaxed text-slate-800 focus:ring-2 focus:ring-amber-400 focus:outline-none shadow-sm">{{ $item['explanation'] }}</textarea>
                     <div class="rounded-xl bg-amber-50/70 border border-amber-200/80 px-3.5 py-2.5 text-xs text-slate-800 leading-relaxed">
                         <span class="text-[10px] font-black uppercase tracking-wider text-amber-800 block mb-1"><i class="fa-solid fa-eye mr-1"></i> Pratinjau Rumus Pembahasan:</span>
-                        <div id="preview-exp-{{ $i }}" class="math-live-preview">{!! nl2br(preg_replace('/\*\*(.*?)\*\*/', '<b>$1</b>', e($item['explanation']))) !!}</div>
+                        <div id="preview-exp-{{ $i }}" class="math-live-preview">{!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($item['explanation'], true) !!}</div>
                     </div>
                 </div>
             </div>
@@ -293,7 +293,17 @@
     }
 
     function fmtPreviewHtml(str) {
-        return escPreview(str).replace(/\*\*(.*?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+        const placeholders = [];
+        const safeProtected = String(str ?? '').replace(/\$\$[\s\S]*?\$\$|\$[^\n$]+?\$/g, (m) => {
+            const key = `@@KM${placeholders.length}@@`;
+            placeholders.push(escPreview(m.replace(/\s*\r?\n\s*/g, ' ')));
+            return key;
+        });
+        let html = escPreview(safeProtected).replace(/\*\*(.*?)\*\*/g, '<b>$1</b>').replace(/\r?\n/g, '<br>');
+        placeholders.forEach((val, idx) => {
+            html = html.replace(`@@KM${idx}@@`, val);
+        });
+        return html;
     }
 
     function renderKatexBox(el) {
