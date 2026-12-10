@@ -753,12 +753,12 @@ class AdminController extends Controller
             && ($request->boolean('use_ai_pdf', true) || empty($parsedQuestions) || $isScannedLikely);
 
         if ($shouldUseAi) {
-            $aiResult = AiQuestionService::extractQuestionsFromPdfWithAi($pdfPath, $rawText, $package['title'] ?? '');
+            $aiResult = AiQuestionService::extractQuestionsFromPdfWithAi($pdfPath, $rawText, $package['title'] ?? '', $extractedImages);
             if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
                 $parsedQuestions = $aiResult['questions'];
                 $usedAiPdf = true;
 
-                $this->assignExtractedImages($parsedQuestions, $extractedImages);
+                $this->assignExtractedImages($parsedQuestions, $extractedImages, true);
             } else {
                 $aiError = $aiResult['error'] ?? null;
             }
@@ -827,6 +827,7 @@ class AdminController extends Controller
         $aiError = null;
         $hasContent = trim($rawText) !== '' || !empty($imagePaths);
 
+        $localQuestions = $parsedQuestions;
         if (AiQuestionService::hasApiKey() && $hasContent && (empty($parsedQuestions) || !empty($imagePaths) || $request->boolean('use_ai_word', true))) {
             $aiResult = AiQuestionService::extractQuestionsFromDocumentWithAi(
                 $rawText,
@@ -835,10 +836,29 @@ class AdminController extends Controller
                 $package['title'] ?? ''
             );
             if (!empty($aiResult['success']) && !empty($aiResult['questions'])) {
+                // Preserve exact DOCX XML image mappings from local extraction when available by matching question number
+                $localImgByNum = [];
+                foreach ($localQuestions as $lq) {
+                    if (!empty($lq['image'])) {
+                        $localImgByNum[(int) ($lq['number'] ?? 0)] = [
+                            'url' => $lq['image'],
+                            'index' => $lq['image_index'] ?? null,
+                        ];
+                    }
+                }
                 $parsedQuestions = $aiResult['questions'];
                 $usedAiWord = true;
+                foreach ($parsedQuestions as &$pq) {
+                    $qNum = (int) ($pq['number'] ?? 0);
+                    if (empty($pq['image']) && $qNum > 0 && isset($localImgByNum[$qNum])) {
+                        $pq['image'] = $localImgByNum[$qNum]['url'];
+                        $pq['image_index'] = $localImgByNum[$qNum]['index'];
+                        $pq['has_diagram'] = true;
+                    }
+                }
+                unset($pq);
 
-                $this->assignExtractedImages($parsedQuestions, $extractedImages);
+                $this->assignExtractedImages($parsedQuestions, $extractedImages, true);
             } else {
                 $aiError = $aiResult['error'] ?? null;
             }
@@ -896,46 +916,54 @@ class AdminController extends Controller
         ]);
     }
 
-    protected function assignExtractedImages(array &$parsedQuestions, array $extractedImages): void
+    protected function assignExtractedImages(array &$parsedQuestions, array $extractedImages, bool $usedAi = false): void
     {
         if (empty($extractedImages)) {
             return;
         }
 
         $assignedUrls = [];
+
+        // Pass 1: Assign exact image_index matched visually by Gemini AI or DOCX XML rels
         foreach ($parsedQuestions as &$pq) {
             if (!empty($pq['image'])) {
-                $assignedUrls[] = $pq['image'];
+                $assignedUrls[$pq['image']] = true;
+                continue;
+            }
+            if (isset($pq['image_index']) && is_numeric($pq['image_index'])) {
+                $idx = (int) $pq['image_index'];
+                if (isset($extractedImages[$idx])) {
+                    $pq['image'] = $extractedImages[$idx]['url'];
+                    $assignedUrls[$pq['image']] = true;
+                }
+            }
+        }
+        unset($pq);
+
+        // Pass 2: Strictly same-page fallback ONLY when the question genuinely expects a diagram
+        // (NEVER steal diagrams from another page, and NEVER override Gemini when has_diagram is false)
+        foreach ($parsedQuestions as &$pq) {
+            if (!empty($pq['image'])) {
                 continue;
             }
 
-            $needsVisual = !empty($pq['has_diagram'])
-                || preg_match('/(?:gambar|grafik|diagram|ilustrasi|diarsir|trapesium|segitiga|menara|lingkaran|persegi|kubus|balok|denah|desain|paket\s+a)/i', (string) ($pq['text'] ?? ''));
+            if ($usedAi) {
+                $needsVisual = !empty($pq['has_diagram']);
+            } else {
+                $needsVisual = !empty($pq['has_diagram'])
+                    || preg_match('/(?:gambar|grafik|diagram|ilustrasi|diarsir|trapesium|segitiga|menara|lingkaran|denah|desain)/i', (string) ($pq['text'] ?? ''));
+            }
 
             if (!$needsVisual) {
                 continue;
             }
 
-            $targetPage = isset($pq['page']) ? (int) $pq['page'] : null;
-            // First try unused image on matching page
-            if ($targetPage !== null) {
-                foreach ($extractedImages as $img) {
-                    if (!in_array($img['url'], $assignedUrls, true) && (int) ($img['page'] ?? 1) === $targetPage) {
-                        $pq['image'] = $img['url'];
-                        $assignedUrls[] = $img['url'];
-                        break;
-                    }
-                }
-            }
-
-            // Fallback to any unused image
-            if (empty($pq['image'])) {
-                foreach ($extractedImages as $img) {
-                    if (!in_array($img['url'], $assignedUrls, true)) {
-                        $pq['image'] = $img['url'];
-                        $assignedUrls[] = $img['url'];
-                        break;
-                    }
+            $targetPage = isset($pq['page']) ? (int) $pq['page'] : 1;
+            foreach ($extractedImages as $img) {
+                if (empty($assignedUrls[$img['url']]) && (int) ($img['page'] ?? 1) === $targetPage) {
+                    $pq['image'] = $img['url'];
+                    $assignedUrls[$img['url']] = true;
+                    break;
                 }
             }
         }

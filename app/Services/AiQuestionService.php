@@ -68,14 +68,16 @@ class AiQuestionService
             . "   - PERHATIAN KHUSUS PECAHAN CAMPURAN: Bila ada angka bulat di depan pecahan bertingkat (misalnya `1` diikuti pecahan `1/5`), tulis sebagai pecahan campuran `\$1\\frac{1}{5}\$`, JANGAN pernah digabung menjadi `11/5` atau `14/5`!\n"
             . "6. Tuliskan pembahasan yang padat dan akurat (2-3 kalimat inti per soal) agar seluruh soal dan pembahasannya termuat lengkap.\n"
             . "7. Kembalikan HANYA JSON valid berurutan berdasarkan `number` (1, 2, 3, ...) dengan struktur:\n"
-            . '{"questions":[{"number":1,"page":1,"has_diagram":false,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"statements":[],"correct_answer":"A","explanation":"..."}]}' . "\n"
+            . '{"questions":[{"number":1,"page":1,"has_diagram":false,"image_index":null,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"statements":[],"correct_answer":"A","explanation":"..."}]}' . "\n"
             . "Aturan field:\n"
             . "- type:\n"
             . "  * 'pg': Pilihan Ganda 1 jawaban.\n"
             . "  * 'mcma': Pilihan Ganda Kompleks >1 jawaban (correct_answer berupa array ['A','C']).\n"
             . "  * 'tf': Benar/Salah 1 pernyataan (options {'Benar':'Benar (True)','Salah':'Salah (False)'}, correct_answer 'Benar' atau 'Salah').\n"
             . "  * 'matrix_tf': Tabel Benar/Salah Majemuk dengan beberapa pernyataan (isi array `statements` dengan tiap baris pernyataan, dan `correct_answer` berupa object {'0':'Benar','1':'Salah',...}).\n"
-            . "- page: nomor halaman sumber (angka, mulai 1). has_diagram: true jika soal bergantung pada gambar/grafik/diagram.\n"
+            . "- page: nomor halaman sumber (angka, mulai 1).\n"
+            . "- has_diagram: true HANYA jika soal tersebut benar-benar disertai gambar/diagram/foto ilustrasi pada halaman (JANGAN set true untuk soal teks biasa atau sekadar tabel angka/teks).\n"
+            . "- image_index: jika daftar [Kandidat Gambar image_index=X] dilampirkan atau ada penanda `[Gambar image_index=X]` di naskah Word, isi dengan angka integer ID gambar yang benar-benar cocok dengan soal tersebut; abaikan logo/watermark; isi null bila soal tidak memiliki gambar. JANGAN menyertakan teks `[Gambar image_index=...]` ke dalam `text`.\n"
             . "- Jangan sertakan awalan '1. ' pada text atau 'A. ' pada isi opsi.\n"
             . "- Pastikan seluruh soal terekstrak urut dari nomor 1 hingga nomor terakhir.";
     }
@@ -134,10 +136,14 @@ class AiQuestionService
                 $correct = $normMatrix;
             }
 
+            $imageIndex = (isset($rq['image_index']) && is_numeric($rq['image_index'])) ? (int) $rq['image_index'] : null;
+
             $normalized[] = PdfQuestionExtractor::aiRefineQuestion([
                 'number' => (int) ($rq['number'] ?? ($idx + 1)),
                 'page' => isset($rq['page']) ? max(1, (int) $rq['page']) : null,
-                'has_diagram' => !empty($rq['has_diagram']),
+                'has_diagram' => !empty($rq['has_diagram']) || $imageIndex !== null,
+                'image_index' => $imageIndex,
+                'used_ai' => true,
                 'type' => $type,
                 'text' => (string) $rq['text'],
                 'image' => $rq['image'] ?? null,
@@ -159,9 +165,13 @@ class AiQuestionService
             if (!isset($byNumber[$num])) {
                 $byNumber[$num] = $qItem;
             } else {
-                $existingScore = mb_strlen((string) ($byNumber[$num]['text'] ?? '')) + count($byNumber[$num]['options'] ?? []) * 20 + count($byNumber[$num]['statements'] ?? []) * 20;
-                $newScore = mb_strlen((string) ($qItem['text'] ?? '')) + count($qItem['options'] ?? []) * 20 + count($qItem['statements'] ?? []) * 20;
+                $existingScore = mb_strlen((string) ($byNumber[$num]['text'] ?? '')) + count($byNumber[$num]['options'] ?? []) * 20 + count($byNumber[$num]['statements'] ?? []) * 20 + (isset($byNumber[$num]['image_index']) ? 10 : 0);
+                $newScore = mb_strlen((string) ($qItem['text'] ?? '')) + count($qItem['options'] ?? []) * 20 + count($qItem['statements'] ?? []) * 20 + (isset($qItem['image_index']) ? 10 : 0);
                 if ($newScore > $existingScore) {
+                    if (!isset($qItem['image_index']) && isset($byNumber[$num]['image_index'])) {
+                        $qItem['image_index'] = $byNumber[$num]['image_index'];
+                        $qItem['has_diagram'] = true;
+                    }
                     $byNumber[$num] = $qItem;
                 }
             }
@@ -284,7 +294,7 @@ class AiQuestionService
      * Extract structured questions directly from a PDF file (including scanned/image PDFs,
      * multi-column layouts, large 20-50+ question booklets, and math formulas) via Gemini Multimodal API.
      */
-    public static function extractQuestionsFromPdfWithAi(string $pdfPath, string $rawText = '', string $packageTitle = ''): array
+    public static function extractQuestionsFromPdfWithAi(string $pdfPath, string $rawText = '', string $packageTitle = '', array $extractedImages = []): array
     {
         $apiKey = self::getApiKey();
         if (!$apiKey) {
@@ -309,7 +319,7 @@ class AiQuestionService
         // For multi-page large PDFs (>= 5 pages or > 16MB), split into overlapping 4-page PDFs using poppler-utils
         // so 20, 30, 50+ question booklets extract in parallel without output truncation or timeout.
         if (($pageCount >= 5 || ($fileSize !== false && $fileSize > 16 * 1024 * 1024)) && self::canSplitPdfPages()) {
-            $chunkResult = self::extractLargePdfInPageChunks($apiKey, $pdfPath, max(1, $pageCount), $rawText, $packageTitle);
+            $chunkResult = self::extractLargePdfInPageChunks($apiKey, $pdfPath, max(1, $pageCount), $rawText, $packageTitle, $extractedImages);
             if ($chunkResult !== null) {
                 return $chunkResult;
             }
@@ -326,6 +336,7 @@ class AiQuestionService
                     'data' => $base64Pdf,
                 ],
             ];
+            $parts = self::appendLabeledDiagramCandidates($parts, $extractedImages);
         } elseif (trim($rawText) !== '') {
             return self::extractQuestionsFromDocumentWithAi($rawText, [], 'PDF (.pdf)', $packageTitle);
         } else {
@@ -337,6 +348,76 @@ class AiQuestionService
         }
 
         return self::executeExtractionWithRecovery($apiKey, $parts, $rawText);
+    }
+
+    /**
+     * Attach extracted diagram thumbnails labeled with their exact global index so Gemini can match
+     * each diagram (`image_index`) directly to the exact question it appears alongside.
+     */
+    protected static function appendLabeledDiagramCandidates(array $parts, array $extractedImages, ?int $minPage = null, ?int $maxPage = null): array
+    {
+        if (empty($extractedImages)) {
+            return $parts;
+        }
+
+        $candidates = [];
+        $totalBytes = 0;
+        foreach ($extractedImages as $origIdx => $img) {
+            $p = (int) ($img['page'] ?? 1);
+            if ($minPage !== null && $p < $minPage) continue;
+            if ($maxPage !== null && $p > $maxPage) continue;
+
+            $imgPath = $img['path'] ?? null;
+            if (!is_string($imgPath) || !file_exists($imgPath) || !is_readable($imgPath)) {
+                continue;
+            }
+            $size = @filesize($imgPath);
+            if ($size === false || $size <= 500 || $size > 1500000 || ($totalBytes + $size) > 5 * 1024 * 1024) {
+                continue;
+            }
+            $rawBytes = @file_get_contents($imgPath);
+            if (!is_string($rawBytes) || $rawBytes === '') {
+                continue;
+            }
+            $ext = strtolower(pathinfo($imgPath, PATHINFO_EXTENSION));
+            $mime = match ($ext) {
+                'jpg', 'jpeg' => 'image/jpeg',
+                'webp' => 'image/webp',
+                'gif' => 'image/gif',
+                default => 'image/png',
+            };
+            $candidates[] = [
+                'idx' => $origIdx,
+                'page' => $p,
+                'mime' => $mime,
+                'b64' => base64_encode($rawBytes),
+            ];
+            $totalBytes += $size;
+            if (count($candidates) >= 16) {
+                break;
+            }
+        }
+
+        if (empty($candidates)) {
+            return $parts;
+        }
+
+        $parts[] = [
+            'text' => "DAFTAR KANDIDAT GAMBAR TERLAMPIR (cocokkan ke `image_index` tiap soal):\n"
+                . "Cocokkan gambar visual di halaman PDF ke kandidat di bawah ini dan isi `image_index` dengan angka ID-nya. "
+                . "Abaikan logo header atau watermark (mis. logo bimbel), dan isi `image_index`: null untuk soal tanpa gambar:",
+        ];
+        foreach ($candidates as $cand) {
+            $parts[] = ['text' => "[Kandidat Gambar image_index={$cand['idx']} | Halaman {$cand['page']}]"];
+            $parts[] = [
+                'inline_data' => [
+                    'mime_type' => $cand['mime'],
+                    'data' => $cand['b64'],
+                ],
+            ];
+        }
+
+        return $parts;
     }
 
     protected static function getPdfPageCount(string $pdfPath): int
@@ -362,7 +443,7 @@ class AiQuestionService
     /**
      * Split a large PDF into overlapping 4-page sub-PDFs and run extraction in parallel batches.
      */
-    protected static function extractLargePdfInPageChunks(string $apiKey, string $pdfPath, int $totalPages, string $rawText, string $packageTitle): ?array
+    protected static function extractLargePdfInPageChunks(string $apiKey, string $pdfPath, int $totalPages, string $rawText, string $packageTitle, array $extractedImages = []): ?array
     {
         $tmpDir = sys_get_temp_dir() . '/pdf_chunks_' . uniqid();
         if (!@mkdir($tmpDir, 0777, true)) {
@@ -403,7 +484,7 @@ class AiQuestionService
 
                 $firstPage = $start + 1;
                 $lastPage = min(count($singlePages), $start + count($slice));
-                $batchPayloads[] = [
+                $chunkParts = [
                     ['text' => self::buildExtractionPrompt("PDF Halaman {$firstPage}-{$lastPage} dari {$totalPages}", $packageTitle) . "\n(Bagian halaman {$firstPage}–{$lastPage}: gunakan nomor halaman asli `page` mulai {$firstPage} dan pertahankan nomor soal asli dokumen.)"],
                     [
                         'inline_data' => [
@@ -412,6 +493,8 @@ class AiQuestionService
                         ],
                     ],
                 ];
+                $chunkParts = self::appendLabeledDiagramCandidates($chunkParts, $extractedImages, $firstPage, $lastPage);
+                $batchPayloads[] = $chunkParts;
 
                 if ($lastPage >= count($singlePages)) {
                     break;

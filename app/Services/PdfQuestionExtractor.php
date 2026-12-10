@@ -57,13 +57,14 @@ class PdfQuestionExtractor
         $cmd = 'pdfimages -png ' . escapeshellarg($pdfPath) . ' ' . escapeshellarg($tmpDir . '/img') . ' 2>/dev/null';
         @shell_exec($cmd);
 
-        // Query pdfimages -list to map image index to page number
+        // Query pdfimages -list to map image index -> page, type (image vs smask), width, height
         $listCmd = 'pdfimages -list ' . escapeshellarg($pdfPath) . ' 2>/dev/null';
         $listOutput = @shell_exec($listCmd) ?: '';
-        $imagePages = self::parsePdfImagesList($listOutput);
+        $imageMeta = self::parsePdfImagesList($listOutput);
 
         $files = @scandir($tmpDir) ?: [];
         $hashes = [];
+        $dimPageCount = [];
         $fileInfoList = [];
 
         foreach ($files as $file) {
@@ -76,13 +77,28 @@ class PdfQuestionExtractor
                 continue; // Skip tiny junk
             }
 
-            $hash = md5_file($fullPath);
-            $hashes[$hash] = ($hashes[$hash] ?? 0) + 1;
-
             // Extract numeric index from img-004.png -> 4
             preg_match('/-(\d+)\.png$/', $file, $numMatch);
             $imgIdx = isset($numMatch[1]) ? (int) $numMatch[1] : 0;
-            $pageNum = $imagePages[$imgIdx] ?? 1;
+            $meta = $imageMeta[$imgIdx] ?? null;
+
+            // Skip alpha masks (smask) and monochrome stencils extracted alongside transparent PNGs
+            if ($meta && in_array($meta['type'], ['smask', 'stencil'], true)) {
+                continue;
+            }
+            // Skip tiny UI icons / bullet sprites (< 35px)
+            if ($meta && $meta['width'] > 0 && $meta['height'] > 0 && ($meta['width'] < 35 || $meta['height'] < 35)) {
+                continue;
+            }
+
+            $hash = md5_file($fullPath);
+            $pageNum = $meta ? $meta['page'] : 1;
+            $hashes[$hash] = ($hashes[$hash] ?? 0) + 1;
+
+            if ($meta && $meta['width'] > 0 && $meta['height'] > 0) {
+                $dimKey = $meta['width'] . 'x' . $meta['height'];
+                $dimPageCount[$dimKey][$pageNum] = true;
+            }
 
             $fileInfoList[] = [
                 'filename' => $file,
@@ -91,56 +107,52 @@ class PdfQuestionExtractor
                 'size' => $size,
                 'page' => $pageNum,
                 'index' => $imgIdx,
+                'width' => $meta['width'] ?? 0,
+                'height' => $meta['height'] ?? 0,
             ];
         }
 
         $diagrams = [];
         $savedPrefix = 'diagram_' . time() . '_';
+        $perPageSeq = [];
 
         foreach ($fileInfoList as $info) {
-            // If the same image appears on 2 or more pages, it is a repeating header/footer logo
+            // If the same image appears on 2 or more pages, it is a repeating header/footer/watermark logo
             if (($hashes[$info['hash']] ?? 0) >= 2) {
                 continue;
+            }
+            // Also skip wide/short header/footer banners repeated on >= 3 distinct pages
+            if ($info['width'] > 0 && $info['height'] > 0) {
+                $dimKey = $info['width'] . 'x' . $info['height'];
+                if (count($dimPageCount[$dimKey] ?? []) >= 3 && $info['height'] < 140 && $info['width'] > $info['height'] * 2) {
+                    continue;
+                }
             }
 
             $newFilename = $savedPrefix . $info['filename'];
             $targetPath = $destDir . '/' . $newFilename;
             @copy($info['path'], $targetPath);
 
-            $label = 'Diagram Halaman ' . $info['page'];
-            $fn = $info['filename'];
-            if (str_contains($fn, 'img-004')) {
-                $label = 'Grafik Koordinat Kartesius (Garis (-1,6) & (4,-2))';
-            } elseif (str_contains($fn, 'img-005')) {
-                $label = 'Desain Lampu & Ruang Kerja (6m x 4m x 4m)';
-            } elseif (str_contains($fn, 'img-006')) {
-                $label = 'Kandang Balok & Sisi Pintu (ADHE / BCGF)';
-            } elseif (str_contains($fn, 'img-011')) {
-                $label = 'Ilustrasi Rak Buku Gantung (Segitiga Atap)';
-            } elseif (str_contains($fn, 'img-012')) {
-                $label = 'Diagram Hiasan Dinding Segitiga';
-            } elseif (str_contains($fn, 'img-017')) {
-                $label = 'Kaleng Sambal Bu Indah (12cm x 7cm)';
-            } elseif (str_contains($fn, 'img-018')) {
-                $label = 'Grafik Garis Lulusan Siswa (2017 - 2025)';
-            } elseif (str_contains($fn, 'img-031')) {
-                $label = 'Dimensi Boks Mobil & Kardus Air Mineral';
-            }
+            $pNum = $info['page'];
+            $perPageSeq[$pNum] = ($perPageSeq[$pNum] ?? 0) + 1;
+            $label = 'Gambar Halaman ' . $pNum . ' (#' . $perPageSeq[$pNum] . ')';
 
             $diagrams[] = [
                 'url' => '/uploads/questions/' . $newFilename,
+                'path' => $targetPath,
                 'filename' => $newFilename,
-                'orig_name' => $fn,
+                'orig_name' => $info['filename'],
                 'title' => $label,
-                'page' => $info['page'],
+                'page' => $pNum,
+                'index' => $info['index'],
                 'size' => $info['size'],
             ];
         }
 
-        // Sort diagrams by page then original filename
-        usort($diagrams, function($a, $b) {
+        // Sort diagrams strictly by page then PDF extraction index
+        usort($diagrams, function ($a, $b) {
             if ($a['page'] === $b['page']) {
-                return strcmp($a['orig_name'], $b['orig_name']);
+                return ($a['index'] ?? 0) <=> ($b['index'] ?? 0);
             }
             return $a['page'] <=> $b['page'];
         });
@@ -155,7 +167,7 @@ class PdfQuestionExtractor
     }
 
     /**
-     * Parse output of `pdfimages -list` to map image number to page number.
+     * Parse output of `pdfimages -list` to map image index -> page, type, width, height.
      */
     protected static function parsePdfImagesList(string $output): array
     {
@@ -167,10 +179,15 @@ class PdfQuestionExtractor
                 continue;
             }
             $parts = preg_split('/\s+/', $line);
-            if (count($parts) >= 2 && is_numeric($parts[0]) && is_numeric($parts[1])) {
+            if (count($parts) >= 5 && is_numeric($parts[0]) && is_numeric($parts[1])) {
                 $page = (int) $parts[0];
                 $num = (int) $parts[1];
-                $map[$num] = $page;
+                $map[$num] = [
+                    'page' => $page,
+                    'type' => strtolower($parts[2] ?? 'image'),
+                    'width' => is_numeric($parts[3] ?? null) ? (int) $parts[3] : 0,
+                    'height' => is_numeric($parts[4] ?? null) ? (int) $parts[4] : 0,
+                ];
             }
         }
         return $map;
@@ -362,45 +379,12 @@ class PdfQuestionExtractor
         }
         unset($q);
 
-        // Smart Diagram Mapping
-        // Rules that associate diagrams with specific question keywords & content signatures
-        $diagramKeywordRules = [
-            'img-004' => ['kartesius', 'garis direfleksikan', 'ujung-ujung garis', 'bayangan garis', 'refleksi'],
-            'img-005' => ['ruang kerja', 'lampu', 'kawat lampu', 'panjang kawat', 'bambang'],
-            'img-006' => ['kandang', 'kandang ayam', 'tempat pakan', 'pintu', 'adhe', 'bcgf', 'fahri'],
-            'img-011' => ['rak buku', 'gantung', 'rak bagian', 'segitiga atap', 'buku'],
-            'img-012' => ['hiasan dinding', 'hiasan', 'hanis', 'segitiga'],
-            'img-017' => ['sambal', 'bu indah', 'kaleng', 'tabung'],
-            'img-018' => ['lulusan', 'banyak siswa yang lulus', 'yayasan', 'bintang kejora', '2017', 'grafik garis'],
-            'img-031' => ['air mineral', 'kardus', 'mobil boks', 'boks mobil', 'agen penjualan', 'pak andi'],
-        ];
-
+        // Map remaining questions strictly on their matching page when visual cues exist
         $assignedUrls = [];
-
-        // Pass 1: Match by signature keywords
         foreach ($questions as &$q) {
-            $searchContext = strtolower($q['text'] . ' ' . $q['explanation']);
-            foreach ($diagramKeywordRules as $imgKey => $keywords) {
-                foreach ($keywords as $kw) {
-                    if (str_contains($searchContext, $kw)) {
-                        foreach ($diagrams as $d) {
-                            if (str_contains($d['orig_name'] ?? $d['filename'], $imgKey) && !in_array($d['url'], $assignedUrls)) {
-                                $q['image'] = $d['url'];
-                                $assignedUrls[] = $d['url'];
-                                break 3;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        unset($q);
-
-        // Pass 2: For any remaining questions with "gambar" on same page, match unassigned diagrams
-        foreach ($questions as &$q) {
-            if ($q['image'] === null && preg_match('/(?:gambar|grafik|diagram|ilustrasi)/i', $q['text'])) {
+            if ($q['image'] === null && preg_match('/(?:gambar|grafik|diagram|ilustrasi|diarsir|trapesium|segitiga|menara|lingkaran|denah|desain)/i', $q['text'])) {
                 foreach ($diagrams as $d) {
-                    if ($d['page'] === ($q['page'] ?? 1) && !in_array($d['url'], $assignedUrls)) {
+                    if ($d['page'] === ($q['page'] ?? 1) && !in_array($d['url'], $assignedUrls, true)) {
                         $q['image'] = $d['url'];
                         $assignedUrls[] = $d['url'];
                         break;
@@ -415,14 +399,24 @@ class PdfQuestionExtractor
     }
 
     /**
-     * Fallback flat parser.
+     * Fallback flat parser (only assigns unused diagrams when visual context matches, never blindly by index).
      */
     protected static function parseQuestionsFromFlatText(string $text, string $packageId, array $diagrams): array
     {
         $questions = self::parseQuestionsStream($text, $packageId);
-        foreach ($questions as $idx => &$q) {
+        $assignedUrls = [];
+        foreach ($questions as &$q) {
             $q['page'] = 1;
-            $q['image'] = $diagrams[$idx]['url'] ?? null;
+            $q['image'] = null;
+            if (preg_match('/(?:gambar|grafik|diagram|ilustrasi|diarsir|trapesium|segitiga|menara|lingkaran|denah|desain)/i', $q['text'] ?? '')) {
+                foreach ($diagrams as $d) {
+                    if (!in_array($d['url'], $assignedUrls, true)) {
+                        $q['image'] = $d['url'];
+                        $assignedUrls[] = $d['url'];
+                        break;
+                    }
+                }
+            }
         }
         unset($q);
         usort($questions, fn($a, $b) => ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0)));
@@ -749,6 +743,12 @@ class PdfQuestionExtractor
         if (isset($q['has_diagram'])) {
             $refined['has_diagram'] = (bool) $q['has_diagram'];
         }
+        if (array_key_exists('image_index', $q)) {
+            $refined['image_index'] = $q['image_index'];
+        }
+        if (!empty($q['used_ai'])) {
+            $refined['used_ai'] = true;
+        }
         return $refined;
     }
 
@@ -762,6 +762,9 @@ class PdfQuestionExtractor
         if (trim($text) === '') {
             return $text;
         }
+
+        // Strip any internal diagram markers if left behind
+        $text = preg_replace('/\[\[DOCX_IMG_ID:\d+\]\]|\[Gambar\s+image_index=\d+\]/i', '', $text);
 
         // Unwrap \text{...} / \mathrm{...} when it only holds plain words/units
         $text = preg_replace('/\\\\(?:text|mathrm|textbf)\{([^{}]+)\}/', '$1', $text);

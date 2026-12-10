@@ -1600,6 +1600,70 @@ class CemerlangTryoutTest extends TestCase
         $this->assertCount(50, $refined['questions']);
         $this->assertStringContainsString('(Dirapikan)', $refined['questions'][49]['explanation']);
     }
+
+    public function test_images_map_to_exact_question_numbers_via_docx_rels_and_never_steal_across_pages(): void
+    {
+        // 1. DOCX with 2 out-of-order media files + 1 text-only question mentioning "grafik" in between
+        $docxPath = tempnam(sys_get_temp_dir(), 'imgrel_') . '.docx';
+        $zip = new \ZipArchive();
+        $zip->open($docxPath, \ZipArchive::CREATE);
+        $zip->addFromString('word/media/image1.png', str_repeat('IMG_ONE_', 80));
+        $zip->addFromString('word/media/image2.png', str_repeat('IMG_TWO_', 80));
+        $zip->addFromString('word/_rels/document.xml.rels', '<?xml version="1.0" encoding="UTF-8"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>
+                <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.png"/>
+            </Relationships>');
+        $zip->addFromString('word/document.xml', '<?xml version="1.0" encoding="UTF-8"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                        xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                <w:body>
+                    <w:p><w:r><w:t>1. Perhatikan bangun pada soal pertama ini:</w:t></w:r><w:drawing><a:blip r:embed="rId2"/></w:drawing></w:p>
+                    <w:p><w:r><w:t>A. Benar</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>2. Grafik fungsi f(x) = x^2 - 4 terbuka ke...</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>A. Atas</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>3. Perhatikan gambar ketiga ini:</w:t></w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:p>
+                    <w:p><w:r><w:t>A. Cukup</w:t></w:r></w:p>
+                </w:body>
+            </w:document>');
+        $zip->close();
+
+        $extracted = \App\Services\DocxQuestionExtractor::extract($docxPath, 'pkg_utbk_2026');
+        $this->assertCount(3, $extracted['questions']);
+        $this->assertStringContainsString('image2.png', (string) $extracted['questions'][0]['image']);
+        $this->assertNull($extracted['questions'][1]['image']);
+        $this->assertStringContainsString('image1.png', (string) $extracted['questions'][2]['image']);
+        @unlink($docxPath);
+
+        // 2. PDF assignExtractedImages respects AI image_index and does NOT steal page 2 diagram for page 1 text question
+        $controller = app(\App\Http\Controllers\AdminController::class);
+        $assignMethod = new \ReflectionMethod($controller, 'assignExtractedImages');
+        $assignMethod->setAccessible(true);
+
+        $questions = [
+            ['number' => 5, 'page' => 1, 'has_diagram' => false, 'image_index' => null, 'text' => 'Fungsi grafik f terbuka ke atas', 'image' => null],
+            ['number' => 6, 'page' => 1, 'has_diagram' => true, 'image_index' => 0, 'text' => 'Toko roti menawarkan paket cupcake', 'image' => null],
+            ['number' => 7, 'page' => 2, 'has_diagram' => true, 'image_index' => 1, 'text' => 'Daerah yang diarsir pada gambar', 'image' => null],
+        ];
+        $diagrams = [
+            ['url' => '/uploads/questions/cupcake_p1.png', 'page' => 1],
+            ['url' => '/uploads/questions/grafik_p2.png', 'page' => 2],
+        ];
+        $assignMethod->invokeArgs($controller, [&$questions, $diagrams, true]);
+
+        $this->assertNull($questions[0]['image']); // Q5 text-only must NOT steal Q6 or Q7's image
+        $this->assertEquals('/uploads/questions/cupcake_p1.png', $questions[1]['image']);
+        $this->assertEquals('/uploads/questions/grafik_p2.png', $questions[2]['image']);
+
+        // 3. parsePdfImagesList ignores smask/stencil metadata entries properly when parsing pdfimages -list
+        $listMethod = new \ReflectionMethod(\App\Services\PdfQuestionExtractor::class, 'parsePdfImagesList');
+        $listMethod->setAccessible(true);
+        $meta = $listMethod->invoke(null, "page   num  type   width height color comp bpc\n------------------------------------------------\n   1     0  image    400   250  rgb     3   8\n   1     1  smask    400   250  gray    1   8\n   2     2  image    500   300  rgb     3   8\n");
+        $this->assertEquals('image', $meta[0]['type']);
+        $this->assertEquals('smask', $meta[1]['type']);
+        $this->assertEquals(2, $meta[2]['page']);
+    }
 }
 
 

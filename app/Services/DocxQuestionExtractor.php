@@ -34,7 +34,7 @@ class DocxQuestionExtractor
             $zip = new ZipArchive();
             if ($zip->open($wordPath) === true) {
                 $diagrams = self::extractZipMedia($zip, $destDir);
-                $textLines = self::extractZipWordText($zip);
+                $textLines = self::extractZipWordText($zip, $diagrams);
                 $zip->close();
             }
         } elseif (self::isRtfContent($header)) {
@@ -59,30 +59,60 @@ class DocxQuestionExtractor
             $fullText = PdfQuestionExtractor::normalizeMathUnicode($fullText);
         }
 
+        // Keep clean AI text replacing [[DOCX_IMG_ID:X]] with readable hint [Gambar image_index=X] for Gemini,
+        // while extracting clean local question mapping directly from the exact XML paragraph markers.
+        $rawTextForAi = preg_replace('/\[\[DOCX_IMG_ID:(\d+)\]\]/', '[Gambar image_index=$1]', $fullText);
+
         $questions = $fullText !== ''
             ? PdfQuestionExtractor::parseQuestionsStream($fullText, $packageId)
             : [];
 
-        // Assign diagrams to questions mentioning visual context
+        // Pass 1: Exact XML relationship assignment from [[DOCX_IMG_ID:X]] markers
         $assigned = [];
         foreach ($questions as &$q) {
-            $context = strtolower(($q['text'] ?? '') . ' ' . ($q['explanation'] ?? ''));
-            if (preg_match('/(?:gambar|grafik|diagram|ilustrasi|tabel|denah|desain)/i', $context)) {
-                foreach ($diagrams as $d) {
-                    if (!in_array($d['url'], $assigned, true)) {
-                        $q['image'] = $d['url'];
-                        $assigned[] = $d['url'];
-                        break;
-                    }
+            $combinedBlob = ($q['text'] ?? '') . "\n" . ($q['explanation'] ?? '') . "\n" . implode("\n", is_array($q['options'] ?? null) ? $q['options'] : []);
+            if (preg_match('/\[\[DOCX_IMG_ID:(\d+)\]\]/', $combinedBlob, $m)) {
+                $idx = (int) $m[1];
+                if (isset($diagrams[$idx])) {
+                    $q['image'] = $diagrams[$idx]['url'];
+                    $q['image_index'] = $idx;
+                    $q['has_diagram'] = true;
+                    $assigned[$diagrams[$idx]['url']] = true;
+                }
+            }
+            $q['text'] = trim(preg_replace('/\[\[DOCX_IMG_ID:\d+\]\]/', '', (string) ($q['text'] ?? '')));
+            $q['explanation'] = trim(preg_replace('/\[\[DOCX_IMG_ID:\d+\]\]/', '', (string) ($q['explanation'] ?? '')));
+            if (is_array($q['options'] ?? null)) {
+                foreach ($q['options'] as $k => $v) {
+                    $q['options'][$k] = trim(preg_replace('/\[\[DOCX_IMG_ID:\d+\]\]/', '', (string) $v));
                 }
             }
         }
         unset($q);
 
+        // Pass 2: Fallback visual-cue assignment ONLY for docs without inline rel markers (e.g. RTF/ODT)
+        if (empty($assigned)) {
+            foreach ($questions as &$q) {
+                $context = strtolower(($q['text'] ?? '') . ' ' . ($q['explanation'] ?? ''));
+                if (preg_match('/(?:gambar|grafik|diagram|ilustrasi|denah|desain)/i', $context)) {
+                    foreach ($diagrams as $dIdx => $d) {
+                        if (empty($assigned[$d['url']])) {
+                            $q['image'] = $d['url'];
+                            $q['image_index'] = $dIdx;
+                            $q['has_diagram'] = true;
+                            $assigned[$d['url']] = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            unset($q);
+        }
+
         return [
             'questions' => $questions,
             'images' => $diagrams,
-            'raw_text' => $fullText,
+            'raw_text' => trim((string) $rawTextForAi),
         ];
     }
 
@@ -110,9 +140,10 @@ class DocxQuestionExtractor
                         $diagrams[] = [
                             'url' => '/uploads/questions/' . $newFilename,
                             'path' => $fullPath,
+                            'zip_entry' => $entryName,
                             'filename' => $newFilename,
                             'orig_name' => $origName,
-                            'title' => 'Gambar Word: ' . $origName,
+                            'title' => 'Gambar Word #' . (count($diagrams) + 1) . ': ' . $origName,
                             'page' => 1,
                             'size' => strlen($imgData),
                         ];
@@ -126,7 +157,7 @@ class DocxQuestionExtractor
     /**
      * Extract structured paragraphs from DOCX (including tables, textboxes, equations, numbering.xml) or ODT.
      */
-    protected static function extractZipWordText(ZipArchive $zip): array
+    protected static function extractZipWordText(ZipArchive $zip, array $diagrams = []): array
     {
         $lines = [];
 
@@ -134,6 +165,39 @@ class DocxQuestionExtractor
         $odtXml = $zip->getFromName('content.xml');
         if ($odtXml !== false && $zip->getFromName('word/document.xml') === false) {
             return self::extractOdtXmlText($odtXml);
+        }
+
+        // Build map of relationship ID (rId5) -> index in $diagrams via word/_rels/document.xml.rels
+        $relIdToDiagramIdx = [];
+        $relsXml = $zip->getFromName('word/_rels/document.xml.rels');
+        if (is_string($relsXml) && trim($relsXml) !== '' && !empty($diagrams)) {
+            $entryToIdx = [];
+            foreach ($diagrams as $dIdx => $d) {
+                if (!empty($d['zip_entry'])) {
+                    $entryToIdx[strtolower($d['zip_entry'])] = $dIdx;
+                }
+            }
+            $rDom = new DOMDocument();
+            libxml_use_internal_errors(true);
+            $rOk = @$rDom->loadXML($relsXml, LIBXML_NOERROR | LIBXML_NOWARNING);
+            libxml_clear_errors();
+            if ($rOk) {
+                $rXpath = new DOMXPath($rDom);
+                foreach ($rXpath->query("//*[local-name()='Relationship']") as $relNode) {
+                    if (!$relNode instanceof DOMElement) continue;
+                    $rId = self::getAttrLocal($relNode, 'Id');
+                    $target = self::getAttrLocal($relNode, 'Target');
+                    if ($rId === '' || $target === '') continue;
+                    $norm = ltrim(str_replace('\\', '/', $target), '/');
+                    if (!str_starts_with(strtolower($norm), 'word/')) {
+                        $norm = 'word/' . $norm;
+                    }
+                    $normLow = strtolower($norm);
+                    if (isset($entryToIdx[$normLow])) {
+                        $relIdToDiagramIdx[$rId] = $entryToIdx[$normLow];
+                    }
+                }
+            }
         }
 
         // Load numbering definitions if present so automatic lists (1., 2., A., B.) are preserved
@@ -148,7 +212,8 @@ class DocxQuestionExtractor
             if (!is_string($xml) || trim($xml) === '') {
                 continue;
             }
-            $partLines = self::parseWordprocessingXmlLines($xml, $numberingMap);
+            $partRels = ($partName === 'word/document.xml') ? $relIdToDiagramIdx : [];
+            $partLines = self::parseWordprocessingXmlLines($xml, $numberingMap, $partRels);
             foreach ($partLines as $l) {
                 $lines[] = $l;
             }
@@ -220,7 +285,7 @@ class DocxQuestionExtractor
     /**
      * Parse WordprocessingML XML via DOMDocument cleanly regardless of arbitrary XML namespaces.
      */
-    protected static function parseWordprocessingXmlLines(string $xml, array $numberingMap = []): array
+    protected static function parseWordprocessingXmlLines(string $xml, array $numberingMap = [], array $relIdToDiagramIdx = []): array
     {
         $dom = new DOMDocument();
         libxml_use_internal_errors(true);
@@ -232,11 +297,11 @@ class DocxQuestionExtractor
 
         $lines = [];
         $counters = [];
-        self::walkWordNode($dom->documentElement, $lines, $numberingMap, $counters);
+        self::walkWordNode($dom->documentElement, $lines, $numberingMap, $counters, $relIdToDiagramIdx);
         return $lines;
     }
 
-    protected static function walkWordNode(DOMNode $node, array &$lines, array $numberingMap, array &$counters): void
+    protected static function walkWordNode(DOMNode $node, array &$lines, array $numberingMap, array &$counters, array $relIdToDiagramIdx = []): void
     {
         if (!$node instanceof DOMElement) {
             return;
@@ -248,21 +313,21 @@ class DocxQuestionExtractor
         if ($local === 'AlternateContent') {
             foreach ($node->childNodes as $child) {
                 if ($child instanceof DOMElement && $child->localName === 'Choice') {
-                    self::walkWordNode($child, $lines, $numberingMap, $counters);
+                    self::walkWordNode($child, $lines, $numberingMap, $counters, $relIdToDiagramIdx);
                     return;
                 }
             }
             foreach ($node->childNodes as $child) {
                 if ($child instanceof DOMElement && $child->localName === 'Fallback') {
-                    self::walkWordNode($child, $lines, $numberingMap, $counters);
+                    self::walkWordNode($child, $lines, $numberingMap, $counters, $relIdToDiagramIdx);
                     return;
                 }
             }
             return;
         }
 
-        // Skip deleted revisions and embedded field instruction metadata
-        if (in_array($local, ['del', 'instrText', 'fldData', 'pict', 'binData'], true)) {
+        // Skip deleted revisions and embedded field instruction metadata (keep <w:pict> for legacy VML imagedata)
+        if (in_array($local, ['del', 'instrText', 'fldData', 'binData'], true)) {
             return;
         }
 
@@ -272,7 +337,7 @@ class DocxQuestionExtractor
             foreach ($node->childNodes as $child) {
                 if ($child instanceof DOMElement && $child->localName === 'tc') {
                     $cellLines = [];
-                    self::walkWordNode($child, $cellLines, $numberingMap, $counters);
+                    self::walkWordNode($child, $cellLines, $numberingMap, $counters, $relIdToDiagramIdx);
                     $joinedCell = trim(implode("\n", $cellLines));
                     if ($joinedCell !== '') {
                         $cellTexts[] = $joinedCell;
@@ -280,7 +345,6 @@ class DocxQuestionExtractor
                 }
             }
             if (!empty($cellTexts)) {
-                // If cells look compact (e.g. "1." | "Question" or "A." | "Option"), join with space; multi-line stays separated
                 $hasMulti = false;
                 foreach ($cellTexts as $ct) {
                     if (str_contains($ct, "\n")) {
@@ -305,7 +369,7 @@ class DocxQuestionExtractor
         }
 
         if ($local === 'p') {
-            $rawPara = self::extractParagraphText($node);
+            $rawPara = self::extractParagraphText($node, $relIdToDiagramIdx);
             // Word numbering check (numPr -> numId + ilvl)
             $prefix = self::resolveParagraphNumberPrefix($node, $numberingMap, $counters);
             $paraLines = preg_split("/\r\n|\r|\n/", $rawPara);
@@ -315,7 +379,7 @@ class DocxQuestionExtractor
                 if ($clean === '') {
                     continue;
                 }
-                if ($first && $prefix !== '' && !preg_match('/^(?:\d+[\.\)]|[A-Ea-e][\.\)]|\(\d+\)|\(\s*[A-Ea-e]\s*\))/', $clean)) {
+                if ($first && $prefix !== '' && !preg_match('/^(?:\d+[\.\)]|[A-Ea-e][\.\)]|\(\d+\)|\(\s*[A-Ea-e]\s*\)|\[\[DOCX_IMG_ID:)/', $clean)) {
                     $clean = $prefix . ' ' . $clean;
                 }
                 $first = false;
@@ -325,18 +389,18 @@ class DocxQuestionExtractor
         }
 
         foreach ($node->childNodes as $child) {
-            self::walkWordNode($child, $lines, $numberingMap, $counters);
+            self::walkWordNode($child, $lines, $numberingMap, $counters, $relIdToDiagramIdx);
         }
     }
 
-    protected static function extractParagraphText(DOMElement $pNode): string
+    protected static function extractParagraphText(DOMElement $pNode, array $relIdToDiagramIdx = []): string
     {
         $buf = '';
-        self::collectInlineText($pNode, $buf);
+        self::collectInlineText($pNode, $buf, $relIdToDiagramIdx);
         return $buf;
     }
 
-    protected static function collectInlineText(DOMNode $node, string &$buf): void
+    protected static function collectInlineText(DOMNode $node, string &$buf, array $relIdToDiagramIdx = []): void
     {
         if (!$node instanceof DOMElement) {
             return;
@@ -349,15 +413,31 @@ class DocxQuestionExtractor
         if ($local === 'AlternateContent') {
             foreach ($node->childNodes as $child) {
                 if ($child instanceof DOMElement && $child->localName === 'Choice') {
-                    self::collectInlineText($child, $buf);
+                    self::collectInlineText($child, $buf, $relIdToDiagramIdx);
                     return;
                 }
             }
             foreach ($node->childNodes as $child) {
                 if ($child instanceof DOMElement && $child->localName === 'Fallback') {
-                    self::collectInlineText($child, $buf);
+                    self::collectInlineText($child, $buf, $relIdToDiagramIdx);
                     return;
                 }
+            }
+            return;
+        }
+
+        // Preserve inline embedded images by relationship ID
+        if ($local === 'blip' && !empty($relIdToDiagramIdx)) {
+            $rId = self::getAttrLocal($node, 'embed') ?: self::getAttrLocal($node, 'link');
+            if ($rId !== '' && isset($relIdToDiagramIdx[$rId])) {
+                $buf .= "\n[[DOCX_IMG_ID:" . $relIdToDiagramIdx[$rId] . "]]\n";
+            }
+            return;
+        }
+        if ($local === 'imagedata' && !empty($relIdToDiagramIdx)) {
+            $rId = self::getAttrLocal($node, 'id');
+            if ($rId !== '' && isset($relIdToDiagramIdx[$rId])) {
+                $buf .= "\n[[DOCX_IMG_ID:" . $relIdToDiagramIdx[$rId] . "]]\n";
             }
             return;
         }
@@ -367,7 +447,7 @@ class DocxQuestionExtractor
             $buf .= "\n";
             foreach ($node->childNodes as $child) {
                 if ($child instanceof DOMElement && $child->localName === 'p') {
-                    $buf .= self::extractParagraphText($child) . "\n";
+                    $buf .= self::extractParagraphText($child, $relIdToDiagramIdx) . "\n";
                 }
             }
             return;
@@ -391,7 +471,7 @@ class DocxQuestionExtractor
         }
 
         foreach ($node->childNodes as $child) {
-            self::collectInlineText($child, $buf);
+            self::collectInlineText($child, $buf, $relIdToDiagramIdx);
         }
     }
 
