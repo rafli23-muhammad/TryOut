@@ -2421,9 +2421,10 @@ class CemerlangTryoutTest extends TestCase
 
         \Illuminate\Support\Facades\Http::fake([
             'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::sequence()
-                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 13, 'questions' => $makeRange(1, 13)])]]]]]], 200)
-                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 23, 'questions' => $makeRange(13, 23)])]]]]]], 200)
-                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 30, 'questions' => $makeRange(18, 30)])]]]]]], 200),
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 8, 'questions' => $makeRange(1, 8)])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 17, 'questions' => $makeRange(9, 17)])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 26, 'questions' => $makeRange(18, 26)])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 30, 'questions' => $makeRange(24, 30)])]]]]]], 200),
         ]);
 
         $rawAll = implode("\n", array_map(fn($p) => implode("\n", $p), $pageLines));
@@ -2433,8 +2434,8 @@ class CemerlangTryoutTest extends TestCase
         $this->assertTrue($extracted['success']);
         $this->assertCount(30, $extracted['questions']);
         $this->assertEquals(range(1, 30), array_column($extracted['questions'], 'number'));
-        // Only 3 PDF chunks (Pages 1-3, 3-5, 5-7) should be called, skipping Pages 8-12 PEMBAHASAN
-        \Illuminate\Support\Facades\Http::assertSentCount(3);
+        // Compact 4 chunks (Pages 1-2, 3-4, 5-6, 6-7), skipping Pages 8-12 PEMBAHASAN
+        \Illuminate\Support\Facades\Http::assertSentCount(4);
 
         // Verify trailing official keys & Pembahasan merged accurately:
         $q3 = $extracted['questions'][2];
@@ -2454,6 +2455,21 @@ class CemerlangTryoutTest extends TestCase
         $q30 = $extracted['questions'][29];
         $this->assertEquals('matrix_tf', $q30['type']);
         $this->assertEquals(['0' => 'Benar', '1' => 'Benar', '2' => 'Salah'], $q30['correct_answer']);
+
+        // 3. Local PdfQuestionExtractor parses "No Pernyataan Benar Salah" tables cleanly AND failsafe guarantees 30/30 even if AI stopped at 26
+        $paketStyleText = "3. Bu Sinta penjual jus mangga.\n"
+            . "No Pernyataan Benar Salah\n"
+            . "A. Pada hari itu Bu Sinta memproduksi 30 liter jus mangga. ◯ ◯\n"
+            . "B. Setiap botol besar diisi jus mangga sebanyak 1 1/2 liter. ◯ ◯\n"
+            . "C. Total jus mangga botol kecil 11 liter. ◯ ◯\n"
+            . "PEMBAHASAN\n"
+            . "3. Kunci jawaban : (A) Benar, (B) Benar, (C) Salah\n"
+            . "Total jus mangga = 30 liter.\n";
+        $parsedMatrixLocal = \App\Services\PdfQuestionExtractor::parseQuestionsStream($paketStyleText, 'pkg_utbk_2026');
+        $this->assertCount(1, $parsedMatrixLocal);
+        $this->assertEquals('matrix_tf', $parsedMatrixLocal[0]['type']);
+        $this->assertCount(3, $parsedMatrixLocal[0]['statements']);
+        $this->assertEquals(['0' => 'Benar', '1' => 'Benar', '2' => 'Salah'], $parsedMatrixLocal[0]['correct_answer']);
     }
 }
 

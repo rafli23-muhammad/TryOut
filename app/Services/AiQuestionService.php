@@ -72,7 +72,7 @@ class AiQuestionService
             . "5. Penulisan simbol matematika & rumus:\n"
             . "   - Untuk himpunan, pertidaksamaan, dan simbol sederhana, GUNAKAN simbol Unicode bersih TANPA kode LaTeX mentah (contoh: `P = {x | 2 ≤ x < 8, x ∈ bilangan prima}`, opsi `{2, 5, 7}`, `∠BCD = 110°`, `sin β = 3/4` — JANGAN tulis `\\{`, `\\}`, `\\mid`, `\\le`, `\\in`, atau `\\text{...}`).\n"
             . "   - Gunakan KaTeX (`\$...\$` atau `\$\$...\$\$`) untuk SEMUA pecahan bertingkat (`\$\\frac{1}{2}\$`, `\$\\frac{\\sqrt{7}}{4}\$`), pecahan campuran (`\$1\\frac{1}{5}\$`, `\$1\\frac{4}{5}\$`), pangkat rumit (`\$10^{-5}\$`), logaritma/limit/integral/sigma (`\$\\log_2 8\$`, `\$\\lim_{x \\to 0}\$`, `\$\\int_0^1 x^2 dx\$`), matriks (`\$\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}\$`), sistem persamaan (`\$\\begin{cases} x+2y \\le 8 \\\\ 3x+2y \\le 12 \\end{cases}\$`), maupun reaksi/indeks kimia (`\$H_2SO_4\$`), dan PASTIKAN selalu diapit tanda `\$` pembuka dan penutup.\n"
-            . "   - PERHATIAN KHUSUS PECAHAN CAMPURAN: Bila ada angka bulat di depan pecahan bertingkat (misalnya `1` diikuti pecahan `1/5`), tulis sebagai pecahan campuran `\$1\\frac{1}{5}\$`, JANGAN pernah digabung menjadi `11/5` atau `14/5`!\n"
+            . "   - PERHATIAN KHUSUS PECAHAN CAMPURAN: Bila ada angka bulat di depan pecahan bertingkat (misalnya `1` diikuti pecahan `1/5`), tulis sebagai pecahan campuran `\$1\\frac{1}{5}\$`, JANGAN pernah digabung menjadi `11/5` atau `14/5`! Sebaliknya, JANGAN menggabungkan tanda tambah `+` di depan pecahan biasa (mis. `+ \\frac{1}{2}`) menjadi `1\\frac{1}{2}`!\n"
             . "   - PENTING FORMAT JSON: Setiap backslash LaTeX di dalam string JSON WAJIB ditulis ganda (`\\\\frac`, `\\\\sqrt`, `\\\\begin`, `\\\\times`, `\\\\text`), dan untuk simbol kali/derajat/satuan lebih baik langsung tulis Unicode (`×`, `°`, `cm³`) agar tidak pernah berubah menjadi karakter tab/kontrol.\n"
             . "6. Tuliskan pembahasan yang padat dan akurat (2-3 kalimat inti per soal) agar seluruh soal dan pembahasannya termuat lengkap.\n"
             . "7. Kembalikan HANYA JSON valid berurutan berdasarkan `number` (1, 2, 3, ...) dengan struktur:\n"
@@ -844,15 +844,22 @@ class AiQuestionService
                 }
             }
 
-            // For 2 pages use 1-page slices; for 3-5 pages use 2-page overlapping windows; for 6+ pages use 3-page overlapping windows
+            // Use compact 2-page windows so each PDF chunk has only ~5-10 questions (zero output truncation):
+            // - <= 2 pages: 1-page slices
+            // - 3-4 pages: 2-page overlapping windows (stride 1)
+            // - >= 5 pages: 2-page windows (stride 2, shifted on final page if odd count) + full text/recovery failsafe
             $qPageCount = count($questionPages);
-            $windowSize = $qPageCount <= 2 ? 1 : ($qPageCount <= 5 ? 2 : 3);
-            $stride = $qPageCount <= 2 ? 1 : max(1, $windowSize - 1);
+            $windowSize = $qPageCount <= 2 ? 1 : 2;
+            $stride = $qPageCount <= 2 ? 1 : ($qPageCount <= 4 ? 1 : 2);
             $batchPayloads = [];
             $hasExternalPembahasan = count($trailingKeys) >= 3;
 
             for ($start = 0, $chunkIdx = 0; $start < $qPageCount; $start += $stride, $chunkIdx++) {
-                $slice = array_slice($questionPages, $start, $windowSize);
+                // On trailing odd page when windowSize == 2, shift back by 1 so the last chunk also has full context of previous page
+                $sliceStart = ($windowSize === 2 && ($start + $windowSize) > $qPageCount && $start > 0)
+                    ? max(0, $qPageCount - $windowSize)
+                    : $start;
+                $slice = array_slice($questionPages, $sliceStart, $windowSize);
                 if (empty($slice)) {
                     break;
                 }
@@ -876,11 +883,19 @@ class AiQuestionService
                     continue;
                 }
 
-                $firstPage = $start + 1;
-                $lastPage = min($qPageCount, $start + count($slice));
+                $firstPage = $sliceStart + 1;
+                $lastPage = min($qPageCount, $sliceStart + count($slice));
                 $pembahasanNote = $hasExternalPembahasan
                     ? ' (CATATAN HEMAT TOKEN: Kunci jawaban dan pembahasan lengkap sudah tersedia di halaman akhir PDF; untuk field `explanation` cukup isi ringkas "" atau "Sesuai kunci PDF.", FOKUS 100% mengekstrak SEMUA nomor soal dan opsi/tabelnya secara utuh!)'
                     : '';
+                $chunkPageText = '';
+                if (!empty($pageTexts)) {
+                    $sliceTexts = array_slice($pageTexts, $firstPage - 1, $lastPage - $firstPage + 1);
+                    $joinedSlice = trim(implode("\n\n", $sliceTexts));
+                    if ($joinedSlice !== '') {
+                        $chunkPageText = mb_substr(PdfQuestionExtractor::normalizeMathUnicode($joinedSlice), 0, 14000);
+                    }
+                }
                 $chunkParts = [
                     ['text' => self::buildExtractionPrompt("PDF Halaman {$firstPage}-{$lastPage} dari {$qPageCount}", $packageTitle) . "\n(Bagian halaman {$firstPage}–{$lastPage}: gunakan nomor halaman asli `page` mulai {$firstPage} dan WAJIB ekstrak SEMUA soal bernomor yang terlihat pada halaman-halaman ini secara berurutan tanpa ada yang terlewat.{$pembahasanNote})"],
                     [
@@ -890,6 +905,9 @@ class AiQuestionService
                         ],
                     ],
                 ];
+                if ($chunkPageText !== '') {
+                    $chunkParts[] = ['text' => "Teks terbaca (pdftotext) Halaman {$firstPage}-{$lastPage} untuk referensi ejaan & kelengkapan nomor:\n" . $chunkPageText];
+                }
                 $chunkParts = self::appendLabeledDiagramCandidates($chunkParts, $extractedImages, $firstPage, $lastPage);
                 $batchPayloads[] = $chunkParts;
 
@@ -948,7 +966,7 @@ class AiQuestionService
             }
             $lines = array_values(array_filter(array_map('trim', preg_split('/\r?\n/', $raw) ?: []), function ($l) {
                 if ($l === '') return false;
-                if (preg_match('/^(?:BIMBINGAN BELAJAR|Sraten|WhatsApp\s*:|Instagram|Halaman\s*\d+|-\s*\d+\s*-)$/i', $l)) {
+                if (preg_match('/^(?:BIMBINGAN\s+BELAJAR\b|Sraten\b|WhatsApp\s*:|Instagram|Tiktok|Halaman\s*\d+\s*$|-\s*\d+\s*-\s*$)/i', $l)) {
                     return false;
                 }
                 return true;
@@ -1258,13 +1276,15 @@ class AiQuestionService
             if ($fullDocParts === null) {
                 if ($fullPdfPath && file_exists($fullPdfPath) && filesize($fullPdfPath) <= 18 * 1024 * 1024) {
                     $fullDocParts = [
-                        ['text' => self::buildExtractionPrompt('PDF (.pdf)')],
+                        ['text' => "Anda mengekstrak soal ujian yang terlewat dari PDF sumber."],
                         ['inline_data' => ['mime_type' => 'application/pdf', 'data' => base64_encode((string) file_get_contents($fullPdfPath))]],
                     ];
-                    $fullDocParts = self::appendLabeledDiagramCandidates($fullDocParts, $extractedImages);
+                    if (trim($rawText) !== '') {
+                        $fullDocParts[] = ['text' => "Teks PDF:\n" . mb_substr($rawText, 0, 45000)];
+                    }
                 } elseif (trim($rawText) !== '') {
                     $fullDocParts = [
-                        ['text' => self::buildExtractionPrompt('Dokumen')],
+                        ['text' => "Anda mengekstrak soal ujian yang terlewat dari dokumen teks."],
                         ['text' => "Konten teks lengkap:\n\n" . mb_substr($rawText, 0, 120000)],
                     ];
                 }
@@ -1277,7 +1297,9 @@ class AiQuestionService
                 $missStr = implode(', ', $missGroup);
                 $recParts = $recoveryBase;
                 $recParts[] = [
-                    'text' => "PEMERIKSAAN KELENGKAPAN: Nomor soal [{$missStr}] belum terekstrak. Periksa dokumen dan ekstrak HANYA nomor [{$missStr}] yang BENAR-BENAR ADA pada naskah soal. JANGAN mengarang soal baru jika nomor tersebut memang tidak ada di dokumen. Kembalikan JSON `{\"questions\":[...]}`.",
+                    'text' => "TUGAS RECOVERY KHUSUS: Dari dokumen di atas, HANYA ekstrak soal nomor [{$missStr}] (abaikan nomor lain yang sudah terekstrak). "
+                        . "Perhatikan soal yang terpotong antar halaman (mis. soal di akhir halaman dengan pilihan kotak centang ☐ atau tabel Benar/Salah di halaman berikutnya). "
+                        . "Kembalikan HANYA JSON valid: {\"questions\":[{\"number\":...,\"page\":1,\"type\":\"pg|mcma|tf|matrix_tf\",\"text\":\"...\",\"options\":{\"A\":\"...\"},\"statements\":[],\"correct_answer\":\"...\",\"explanation\":\"...\"}]}. Jika suatu nomor benar-benar tidak ada di naskah, jangan mengarang.",
                 ];
                 $recoveryPayloads[] = $recParts;
             }
@@ -1294,6 +1316,27 @@ class AiQuestionService
             }
             if (count($normalized) <= $prevCount) {
                 break;
+            }
+        }
+
+        // Last-resort deterministic local text failsafe: if AI still missed numbered questions that exist in rawText,
+        // recover those exact missing numbers directly from pdftotext via PdfQuestionExtractor so 30/30 is never short.
+        $stillMissing = self::detectMissingQuestionNumbers($normalized, $rawText, $reportedLastNum);
+        if (!empty($stillMissing) && trim($rawText) !== '') {
+            $localFallback = PdfQuestionExtractor::parseQuestionsStream($rawText, 'ai_recovery');
+            if (!empty($localFallback)) {
+                $missingLookup = array_flip($stillMissing);
+                $localAdded = [];
+                foreach ($localFallback as $lf) {
+                    $lNum = (int) ($lf['number'] ?? 0);
+                    if ($lNum > 0 && isset($missingLookup[$lNum])) {
+                        $lf['used_ai'] = true;
+                        $localAdded[] = $lf;
+                    }
+                }
+                if (!empty($localAdded)) {
+                    $normalized = self::normalizeAiQuestions(array_merge($normalized, $localAdded));
+                }
             }
         }
 

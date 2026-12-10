@@ -486,12 +486,12 @@ class PdfQuestionExtractor
             }
 
             // Skip common recurring header / page number lines
-            if (preg_match('/^(?:BIMBINGAN BELAJAR CEMERLANG|Sraten, BelangWetan|WhatsApp\s*:|Halaman\s*\d+|-\s*\d+\s*-|\d+\s*\/\s*\d+)$/i', $trimmed)) {
+            if (preg_match('/^(?:BIMBINGAN\s+BELAJAR\b.*|Sraten,?\s*Belangwetan\b.*|WhatsApp\s*:.*|Instagram\/?Tiktok\s*:.*|PAKET\s+\d+|Halaman\s*\d+|-\s*\d+\s*-|\d+\s*\/\s*\d+)$/i', $trimmed)) {
                 continue;
             }
 
             // Detect trailing "KUNCI JAWABAN" or standalone "PEMBAHASAN" section at the bottom of the PDF
-            if (!empty($questions) && preg_match('/^(?:KUNCI\s+JAWABAN(?:\s+DAN\s+PEMBAHASAN)?|PEMBAHASAN(?:\s+SOAL)?|ANSWER\s+KEY)\s*:?$/i', $trimmed)) {
+            if ((!empty($questions) || $currentQ !== null) && preg_match('/^(?:KUNCI\s+JAWABAN(?:\s+DAN\s+PEMBAHASAN)?|PEMBAHASAN(?:\s+SOAL)?|ANSWER\s+KEY)\s*:?$/i', $trimmed)) {
                 if ($currentQ && !empty($currentQ['text'])) {
                     $questions[] = self::finalizeQuestion($currentQ, $packageId);
                     $currentQ = null;
@@ -583,6 +583,38 @@ class PdfQuestionExtractor
                 continue;
             }
 
+            // Detect Matrix Benar/Salah header row ("No Pernyataan Benar Salah", "Pernyataan | Benar | Salah", etc.)
+            if (preg_match('/^(?:No\.?\s+)?Pernyataan\s*(?:\|\s*)?(?:Benar\s*(?:\|\s*)?Salah|Ya\s*(?:\|\s*)?Tidak|Sesuai\s*(?:\|\s*)?Tidak\s+Sesuai|B\s*(?:\|\s*)?S)\s*$/iu', $trimmed)) {
+                $currentQ['type'] = 'matrix_tf';
+                $currentSection = 'matrix_statements';
+                continue;
+            }
+
+            // Inside matrix_tf table, collect statements (stripping row prefix "A."/"B."/"C." and trailing circles ◯)
+            if ($currentSection === 'matrix_statements' && !preg_match('/^(?:Kunci|Jawaban|Pembahasan|Penjelasan)/i', $trimmed)) {
+                if (preg_match('/^(?:Benar\s*(?:\|\s*)?Salah|Ya\s*(?:\|\s*)?Tidak|Sesuai\s*(?:\|\s*)?Tidak\s+Sesuai|B\s*(?:\|\s*)?S)$/iu', $trimmed)) {
+                    continue;
+                }
+                if (preg_match('/^([A-Ea-e])[\.\)]\s*(.*)$/', $trimmed, $mRow)) {
+                    $currentQ['_matrix_lettered'] = true;
+                    $rowBody = preg_replace('/(?:\s*(?:\||\x{25EF}|\x{25CB}|◯|○|✓|✔))+$/u', '', trim($mRow[2]));
+                    $currentQ['statements'][] = trim((string) $rowBody);
+                    continue;
+                }
+                $cleanRowLine = preg_replace('/\s*\|\s*(?:Benar|Salah|Ya|Tidak|B|S|\x{2713}|\x{2714}|✓)?\s*(?:\|\s*(?:Benar|Salah|Ya|Tidak|B|S|\x{2713}|\x{2714}|✓)?)?$/iu', '', $trimmed);
+                $cleanRowLine = preg_replace('/(?:\s*(?:\||\x{25EF}|\x{25CB}|◯|○|✓|✔))+$/u', '', (string) $cleanRowLine);
+                $cleanRowLine = trim((string) $cleanRowLine);
+                if ($cleanRowLine !== '') {
+                    if (!empty($currentQ['_matrix_lettered']) && !empty($currentQ['statements'])) {
+                        $lastSIdx = count($currentQ['statements']) - 1;
+                        $currentQ['statements'][$lastSIdx] = trim($currentQ['statements'][$lastSIdx] . ' ' . $cleanRowLine);
+                    } else {
+                        $currentQ['statements'][] = $cleanRowLine;
+                    }
+                }
+                continue;
+            }
+
             // 2. Detect Options: A. / A) / (A) / a. OR checkbox glyphs (☐ / □ / \u{F0A0})
             if (preg_match('/^\(?([A-Ea-e])[\.\)]\s*(.*)$/', $trimmed, $optMatch)) {
                 $letter = strtoupper($optMatch[1]);
@@ -599,13 +631,6 @@ class PdfQuestionExtractor
                     $currentSection = 'option_' . $letter;
                     continue;
                 }
-            }
-
-            // Detect Matrix Benar/Salah header row ("Pernyataan Benar Salah", "Pernyataan | Benar | Salah", etc.)
-            if (preg_match('/^Pernyataan\s*(?:\|\s*)?(?:Benar\s*(?:\|\s*)?Salah|Ya\s*(?:\|\s*)?Tidak|Sesuai\s*(?:\|\s*)?Tidak\s+Sesuai|B\s*(?:\|\s*)?S)\s*$/iu', $trimmed)) {
-                $currentQ['type'] = 'matrix_tf';
-                $currentSection = 'matrix_statements';
-                continue;
             }
 
             // 3. Detect True/False or MCMA cues
@@ -685,20 +710,10 @@ class PdfQuestionExtractor
 
         // Map any trailing Answer Key section back onto extracted questions
         if (!empty($trailingKeys)) {
-            foreach ($questions as &$q) {
-                $qNum = $q['number'] ?? null;
-                if ($qNum !== null && isset($trailingKeys[$qNum])) {
-                    $ans = $trailingKeys[$qNum]['answer'];
-                    if (is_array($ans) && count($ans) > 1 && ($q['type'] ?? 'pg') === 'pg') {
-                        $q['type'] = 'mcma';
-                    }
-                    $q['correct_answer'] = $ans;
-                    if (!empty($trailingKeys[$qNum]['explanation']) && $q['explanation'] === 'Pembahasan hasil ekstraksi berkas PDF.') {
-                        $q['explanation'] = $trailingKeys[$qNum]['explanation'];
-                    }
-                }
-            }
-            unset($q);
+            $questions = AiQuestionService::applyTrailingKeysToExtractedQuestions(
+                $questions,
+                array_map(fn($tk) => ['raw_key' => is_array($tk['answer']) ? implode(',', $tk['answer']) : (string) $tk['answer'], 'explanation' => $tk['explanation'] ?? ''], $trailingKeys)
+            );
         }
 
         return $questions;
