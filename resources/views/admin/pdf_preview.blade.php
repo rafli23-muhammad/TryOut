@@ -83,6 +83,9 @@
                         <span class="w-9 h-9 rounded-2xl bg-[#1F366A] text-[#FFBE2A] font-black text-sm flex items-center justify-center shadow-sm">
                             {{ $i + 1 }}
                         </span>
+                        @if(!empty($item['number']) && (int) $item['number'] !== ($i + 1))
+                            <span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-600 text-[10px] font-bold">Asli No. {{ $item['number'] }}</span>
+                        @endif
                         <div class="flex items-center space-x-2">
                             <label class="text-xs font-bold text-slate-600">Tipe Soal:</label>
                             <select name="questions[{{ $i }}][type]" onchange="handleQuestionTypeChange({{ $i }}, this.value)" class="q-type px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:ring-2 focus:ring-[#FFBE2A] focus:outline-none">

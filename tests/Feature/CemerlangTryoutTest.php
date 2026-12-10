@@ -2154,6 +2154,72 @@ class CemerlangTryoutTest extends TestCase
         $this->assertEquals('Berapakah 5 + 5?', $extRes['questions'][0]['text']);
         \Illuminate\Support\Facades\Http::assertSentCount(2);
     }
+
+    public function test_chunked_overlapping_and_multi_section_questions_always_sort_in_exact_order(): void
+    {
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestStrictOrderingKey');
+
+        // Case 1: Single 10-question exam returned out-of-order, with cross-page split duplicate #6 (<60% text match, shared options)
+        // plus chunk resetting #10's JSON number to 1 even though text starts with "10. ", and recovery #3,#7 appended at the end.
+        $pass1 = [
+            'last_question_number' => 10,
+            'questions' => [
+                ['number' => 2, 'page' => 1, 'type' => 'pg', 'text' => 'Dua: hasil 1+1?', 'options' => ['A' => '2', 'B' => '3'], 'correct_answer' => 'A'],
+                ['number' => 1, 'page' => 1, 'type' => 'pg', 'text' => 'Satu: hasil 1+0?', 'options' => ['A' => '1', 'B' => '2'], 'correct_answer' => 'A'],
+                ['number' => 6, 'page' => 1, 'type' => 'pg', 'text' => 'Toko roti menjual paket cupcake manis dan lezat seharga', 'options' => ['A' => 'Rp 106.000', 'B' => 'Rp 114.000', 'C' => 'Rp 116.000'], 'correct_answer' => 'A'],
+                ['number' => 4, 'page' => 1, 'type' => 'pg', 'text' => 'Empat: hasil 2+2?', 'options' => ['A' => '4', 'B' => '5'], 'correct_answer' => 'A'],
+                ['number' => 6, 'page' => 2, 'type' => 'pg', 'text' => 'Berapakah total harga yang harus dibayar pemilih untuk tambahan vanila?', 'options' => ['A' => 'Rp 106.000', 'B' => 'Rp 114.000', 'C' => 'Rp 116.000'], 'correct_answer' => 'A'],
+                ['number' => 5, 'page' => 1, 'type' => 'pg', 'text' => 'Lima: hasil 2+3?', 'options' => ['A' => '5', 'B' => '6'], 'correct_answer' => 'A'],
+                ['number' => 9, 'page' => 2, 'type' => 'pg', 'text' => 'Sembilan: hasil 4+5?', 'options' => ['A' => '9', 'B' => '10'], 'correct_answer' => 'A'],
+                ['number' => 8, 'page' => 2, 'type' => 'pg', 'text' => 'Delapan: hasil 4+4?', 'options' => ['A' => '8', 'B' => '9'], 'correct_answer' => 'A'],
+                ['number' => 1, 'page' => 2, 'type' => 'pg', 'text' => '10. Sepuluh: hasil 5+5?', 'options' => ['A' => '10', 'B' => '11'], 'correct_answer' => 'A'],
+            ],
+        ];
+        $pass2 = [
+            'questions' => [
+                ['number' => 7, 'page' => 2, 'type' => 'pg', 'text' => 'Tujuh: hasil 3+4?', 'options' => ['A' => '7', 'B' => '8'], 'correct_answer' => 'A'],
+                ['number' => 3, 'page' => 1, 'type' => 'pg', 'text' => 'Tiga: hasil 1+2?', 'options' => ['A' => '3', 'B' => '4'], 'correct_answer' => 'A'],
+            ],
+        ];
+
+        // Case 2: Multi-section restarted numbering with Page 1 #2 and #5 out of order relative to Section 2 on Page 3
+        $multiSecScrambled = [
+            'last_question_number' => 5,
+            'questions' => [
+                ['number' => 1, 'page' => 3, 'type' => 'pg', 'text' => 'Subtes B nomor 1: sejarah kemerdekaan?', 'options' => ['A' => '1945', 'B' => '1950'], 'correct_answer' => 'A'],
+                ['number' => 4, 'page' => 1, 'type' => 'pg', 'text' => 'Subtes A nomor 4: aritmatika dasar?', 'options' => ['A' => '4', 'B' => '5'], 'correct_answer' => 'A'],
+                ['number' => 1, 'page' => 1, 'type' => 'pg', 'text' => 'Subtes A nomor 1: himpunan bilangan?', 'options' => ['A' => '1', 'B' => '2'], 'correct_answer' => 'A'],
+                ['number' => 3, 'page' => 3, 'type' => 'pg', 'text' => 'Subtes B nomor 3: geografi nusantara?', 'options' => ['A' => 'Jawa', 'B' => 'Bali'], 'correct_answer' => 'A'],
+                ['number' => 2, 'page' => 3, 'type' => 'pg', 'text' => 'Subtes B nomor 2: ekonomi mikro?', 'options' => ['A' => 'Permintaan', 'B' => 'Harga'], 'correct_answer' => 'A'],
+                ['number' => 3, 'page' => 1, 'type' => 'pg', 'text' => 'Subtes A nomor 3: logaritma dasar?', 'options' => ['A' => '3', 'B' => '4'], 'correct_answer' => 'A'],
+                ['number' => 2, 'page' => 1, 'type' => 'pg', 'text' => 'Subtes A nomor 2: pertidaksamaan linear?', 'options' => ['A' => '2', 'B' => '3'], 'correct_answer' => 'A'],
+                ['number' => 4, 'page' => 3, 'type' => 'pg', 'text' => 'Subtes B nomor 4: sosiologi masyarakat?', 'options' => ['A' => 'Norma', 'B' => 'Nilai'], 'correct_answer' => 'A'],
+                ['number' => 5, 'page' => 1, 'type' => 'pg', 'text' => 'Subtes A nomor 5: fungsi kuadrat?', 'options' => ['A' => '5', 'B' => '6'], 'correct_answer' => 'A'],
+                ['number' => 5, 'page' => 3, 'type' => 'pg', 'text' => 'Subtes B nomor 5: bahasa baku?', 'options' => ['A' => 'Efektif', 'B' => 'Lugas'], 'correct_answer' => 'A'],
+            ],
+        ];
+
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::sequence()
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode($pass1)]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode($pass2)]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode($multiSecScrambled)]]]]]], 200),
+        ]);
+
+        $raw10 = implode("\n", array_map(fn($n) => "{$n}. Pertanyaan nomor {$n}", range(1, 10)));
+        $res1 = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi($raw10);
+        $this->assertTrue($res1['success']);
+        $this->assertCount(10, $res1['questions']);
+        $this->assertEquals(range(1, 10), array_column($res1['questions'], 'number'));
+        $this->assertStringContainsString('Sepuluh:', $res1['questions'][9]['text']);
+
+        $res2 = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi('Dua subtes acak halaman 1 dan 3');
+        $this->assertTrue($res2['success']);
+        $this->assertCount(10, $res2['questions']);
+        $this->assertEquals([1, 2, 3, 4, 5, 1, 2, 3, 4, 5], array_column($res2['questions'], 'number'));
+        $this->assertStringContainsString('Subtes A nomor 1', $res2['questions'][0]['text']);
+        $this->assertStringContainsString('Subtes B nomor 1', $res2['questions'][5]['text']);
+    }
 }
 
 

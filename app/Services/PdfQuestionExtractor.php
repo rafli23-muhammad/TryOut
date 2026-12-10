@@ -278,15 +278,33 @@ class PdfQuestionExtractor
             $isTwoColumn = ($strictLeftCount >= 2 && $strictRightCount >= 2 && ($strictLeftCount + $strictRightCount) > $spanningCount);
 
             if ($isTwoColumn) {
-                $left = array_values(array_filter($blocks, fn($b) => $b['xMax'] <= $mid + 25));
-                $right = array_values(array_filter($blocks, fn($b) => $b['xMax'] > $mid + 25));
+                $topSpanning = [];
+                $left = [];
+                $right = [];
+                foreach ($blocks as $b) {
+                    if ($b['xMin'] < $mid - 40 && $b['xMax'] > $mid + 40 && $b['y'] < 160) {
+                        $topSpanning[] = $b;
+                    } elseif ($b['xMin'] < $mid - 15) {
+                        $left[] = $b;
+                    } else {
+                        $right[] = $b;
+                    }
+                }
 
-                usort($left, fn($a, $b) => $a['y'] <=> $b['y']);
-                usort($right, fn($a, $b) => $a['y'] <=> $b['y']);
+                $sortCol = static function ($a, $b) {
+                    if (abs($a['y'] - $b['y']) < 3.5) {
+                        return $a['xMin'] <=> $b['xMin'];
+                    }
+                    return $a['y'] <=> $b['y'];
+                };
+                usort($topSpanning, $sortCol);
+                usort($left, $sortCol);
+                usort($right, $sortCol);
 
+                $colTopText = implode("\n", array_column($topSpanning, 'text'));
                 $colLeftText = implode("\n", array_column($left, 'text'));
                 $colRightText = implode("\n", array_column($right, 'text'));
-                $combined = trim($colLeftText . "\n" . $colRightText);
+                $combined = trim(($colTopText !== '' ? $colTopText . "\n" : '') . $colLeftText . "\n" . $colRightText);
             } else {
                 // Single column: preserve natural top-to-bottom reading order
                 usort($blocks, function ($a, $b) {
@@ -394,8 +412,17 @@ class PdfQuestionExtractor
         }
         unset($q);
 
-        usort($questions, fn($a, $b) => ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0)));
-        return $questions;
+        $nums = array_filter(array_column($questions, 'number'), fn($n) => (int) $n > 0);
+        if (count($nums) === count(array_unique($nums))) {
+            usort($questions, fn($a, $b) => ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0)));
+        } else {
+            usort($questions, static function ($a, $b) {
+                $cmp = ((int) ($a['page'] ?? 1)) <=> ((int) ($b['page'] ?? 1));
+                if ($cmp !== 0) return $cmp;
+                return ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0));
+            });
+        }
+        return array_values($questions);
     }
 
     /**
@@ -419,8 +446,17 @@ class PdfQuestionExtractor
             }
         }
         unset($q);
-        usort($questions, fn($a, $b) => ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0)));
-        return $questions;
+        $nums = array_filter(array_column($questions, 'number'), fn($n) => (int) $n > 0);
+        if (count($nums) === count(array_unique($nums))) {
+            usort($questions, fn($a, $b) => ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0)));
+        } else {
+            usort($questions, static function ($a, $b) {
+                $cmp = ((int) ($a['page'] ?? 1)) <=> ((int) ($b['page'] ?? 1));
+                if ($cmp !== 0) return $cmp;
+                return ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0));
+            });
+        }
+        return array_values($questions);
     }
 
     /**

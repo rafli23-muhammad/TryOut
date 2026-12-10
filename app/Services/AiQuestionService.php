@@ -368,8 +368,19 @@ class AiQuestionService
                 continue;
             }
 
-            $normalized[] = PdfQuestionExtractor::aiRefineQuestion([
-                'number' => (int) ($rq['number'] ?? ($idx + 1)),
+            $qNumber = isset($rq['number']) && is_numeric($rq['number']) ? (int) $rq['number'] : 0;
+            if (preg_match('/^\s*(?:Soal\s*(?:No\.?\s*)?)?(\d{1,3})[\.\)]\s+\S/iu', $rawTextVal, $numPrefixMatch)) {
+                $explicitNum = (int) $numPrefixMatch[1];
+                if ($explicitNum >= 1 && $explicitNum <= 150 && ($qNumber <= 0 || $explicitNum !== $qNumber)) {
+                    $qNumber = $explicitNum;
+                }
+            }
+            if ($qNumber <= 0) {
+                $qNumber = $idx + 1;
+            }
+
+            $refinedItem = PdfQuestionExtractor::aiRefineQuestion([
+                'number' => $qNumber,
                 'page' => isset($rq['page']) ? max(1, (int) $rq['page']) : null,
                 'has_diagram' => !empty($rq['has_diagram']) || $imageIndex !== null,
                 'image_index' => $imageIndex,
@@ -382,10 +393,11 @@ class AiQuestionService
                 'correct_answer' => $correct,
                 'explanation' => (string) ($rq['explanation'] ?? 'Pembahasan dari ekstraksi AI.'),
             ]);
+            $refinedItem['_doc_order'] = $idx;
+            $normalized[] = $refinedItem;
         }
 
-        // Deduplicate ONLY true overlapping duplicates (same number AND similar text),
-        // preserving distinct questions when multi-section exams restart numbering at 1.
+        // Deduplicate true overlapping chunk duplicates (never dropping distinct multi-section questions)
         $deduped = [];
         $makeSig = static fn(array $q): string => preg_replace('/[^a-z0-9]/', '', mb_strtolower(mb_substr((string) ($q['text'] ?? ''), 0, 100))) ?? '';
         $itemRichness = static fn(array $q): int => mb_strlen((string) ($q['text'] ?? ''))
@@ -408,7 +420,19 @@ class AiQuestionService
                         || ($sig === '' && $eSig === '');
                     if (!$isSameQuestion && $sig !== '' && $eSig !== '') {
                         similar_text(substr($sig, 0, 80), substr($eSig, 0, 80), $pct);
-                        $isSameQuestion = ($pct >= 60.0);
+                        $pA = $qItem['page'] ?? null;
+                        $pB = $existing['page'] ?? null;
+                        $adjacentPage = ($pA === null || $pB === null || abs((int) $pA - (int) $pB) <= 1);
+                        if ($pct >= 88.0 || ($adjacentPage && $pct >= 55.0)) {
+                            $isSameQuestion = true;
+                        } elseif ($adjacentPage) {
+                            // Cross-page overlapping cut can leave identical options while first sentence differs
+                            $optsA = array_filter(array_map('trim', (array) ($qItem['options'] ?? [])), fn($v) => $v !== '');
+                            $optsB = array_filter(array_map('trim', (array) ($existing['options'] ?? [])), fn($v) => $v !== '');
+                            if (count($optsA) >= 2 && count(array_intersect($optsA, $optsB)) >= 2) {
+                                $isSameQuestion = true;
+                            }
+                        }
                     }
 
                     if ($isSameQuestion) {
@@ -417,6 +441,7 @@ class AiQuestionService
                                 $qItem['image_index'] = $existing['image_index'];
                                 $qItem['has_diagram'] = true;
                             }
+                            $qItem['_doc_order'] = min((int) ($existing['_doc_order'] ?? 0), (int) ($qItem['_doc_order'] ?? 0));
                             $deduped[$dIdx] = $qItem;
                         }
                         $merged = true;
@@ -430,12 +455,70 @@ class AiQuestionService
             }
         }
 
-        // Sort strictly ascending by number only when question numbers are unique across the whole set;
-        // if multi-section numbering restarted (duplicate numbers kept), sort by page then document position.
+        // Always sort deterministically so questions never appear scrambled after chunks/recovery
         $nums = array_filter(array_column($deduped, 'number'), fn($n) => (int) $n > 0);
-        if (count($nums) === count(array_unique($nums))) {
-            usort($deduped, fn($a, $b) => ((int) ($a['number'] ?? 0)) <=> ((int) ($b['number'] ?? 0)));
+        $dupCount = count($nums) - count(array_unique($nums));
+        $hasPages = count(array_filter($deduped, fn($q) => !empty($q['page']))) >= (int) ceil(count($deduped) / 2);
+
+        if ($dupCount >= 3) {
+            // Multi-section exam with restarted numbering (e.g. 1..15 + 1..15)
+            if ($hasPages) {
+                usort($deduped, static function ($a, $b) {
+                    $cmp = ((int) ($a['page'] ?? 999999)) <=> ((int) ($b['page'] ?? 999999));
+                    if ($cmp !== 0) return $cmp;
+                    $na = (int) ($a['number'] ?? 0);
+                    $nb = (int) ($b['number'] ?? 0);
+                    $cmp = ($na > 0 ? $na : 999999) <=> ($nb > 0 ? $nb : 999999);
+                    if ($cmp !== 0) return $cmp;
+                    return ((int) ($a['_doc_order'] ?? 0)) <=> ((int) ($b['_doc_order'] ?? 0));
+                });
+            } else {
+                // Assign section groups monotonically by natural order so sections don't interleave
+                $secIdx = 0;
+                $seenInSec = [];
+                $prevMaxInSec = 0;
+                foreach ($deduped as &$q) {
+                    $n = (int) ($q['number'] ?? 0);
+                    if ($n > 0 && ($n <= 3 && $prevMaxInSec >= 5 || isset($seenInSec[$n]))) {
+                        $secIdx++;
+                        $seenInSec = [];
+                        $prevMaxInSec = 0;
+                    }
+                    $q['_sec_group'] = $secIdx;
+                    if ($n > 0) {
+                        $seenInSec[$n] = true;
+                        $prevMaxInSec = max($prevMaxInSec, $n);
+                    }
+                }
+                unset($q);
+                usort($deduped, static function ($a, $b) {
+                    $cmp = ((int) ($a['_sec_group'] ?? 0)) <=> ((int) ($b['_sec_group'] ?? 0));
+                    if ($cmp !== 0) return $cmp;
+                    $na = (int) ($a['number'] ?? 0);
+                    $nb = (int) ($b['number'] ?? 0);
+                    $cmp = ($na > 0 ? $na : 999999) <=> ($nb > 0 ? $nb : 999999);
+                    if ($cmp !== 0) return $cmp;
+                    return ((int) ($a['_doc_order'] ?? 0)) <=> ((int) ($b['_doc_order'] ?? 0));
+                });
+            }
+        } else {
+            // Single sequential exam: always sort strictly ascending by question number
+            usort($deduped, static function ($a, $b) {
+                $na = (int) ($a['number'] ?? 0);
+                $nb = (int) ($b['number'] ?? 0);
+                $cmp = ($na > 0 ? $na : 999999) <=> ($nb > 0 ? $nb : 999999);
+                if ($cmp !== 0) return $cmp;
+                $cmp = ((int) ($a['page'] ?? 999999)) <=> ((int) ($b['page'] ?? 999999));
+                if ($cmp !== 0) return $cmp;
+                return ((int) ($a['_doc_order'] ?? 0)) <=> ((int) ($b['_doc_order'] ?? 0));
+            });
         }
+
+        foreach ($deduped as &$q) {
+            unset($q['_doc_order'], $q['_sec_group']);
+        }
+        unset($q);
+
         return array_values($deduped);
     }
 
@@ -748,8 +831,11 @@ class AiQuestionService
 
                 $firstPage = $start + 1;
                 $lastPage = min(count($singlePages), $start + count($slice));
+                $orphanHint = $firstPage > 1
+                    ? ' Jika di bagian paling atas halaman ' . $firstPage . ' ada lanjutan soal terpotong tanpa nomor dari halaman sebelumnya, ABAIKAN potongan tersebut dan jangan diberi nomor baru.'
+                    : '';
                 $chunkParts = [
-                    ['text' => self::buildExtractionPrompt("PDF Halaman {$firstPage}-{$lastPage} dari {$totalPages}", $packageTitle) . "\n(Bagian halaman {$firstPage}–{$lastPage}: gunakan nomor halaman asli `page` mulai {$firstPage} dan pertahankan nomor soal asli dokumen.)"],
+                    ['text' => self::buildExtractionPrompt("PDF Halaman {$firstPage}-{$lastPage} dari {$totalPages}", $packageTitle) . "\n(Bagian halaman {$firstPage}–{$lastPage}: gunakan nomor halaman asli `page` mulai {$firstPage} dan WAJIB pertahankan nomor soal asli dokumen secara berurutan.{$orphanHint})"],
                     [
                         'inline_data' => [
                             'mime_type' => 'application/pdf',
