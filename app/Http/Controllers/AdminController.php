@@ -725,8 +725,11 @@ class AdminController extends Controller
     {
         if ($redirect = $this->checkAdminAuth()) return $redirect;
 
+        @set_time_limit(240);
+        @ini_set('memory_limit', '512M');
+
         $request->validate([
-            'pdf_file' => 'required|file|mimes:pdf|max:25600',
+            'pdf_file' => 'required|file|mimes:pdf|max:51200',
         ]);
 
         $file = $request->file('pdf_file');
@@ -796,8 +799,11 @@ class AdminController extends Controller
     {
         if ($redirect = $this->checkAdminAuth()) return $redirect;
 
+        @set_time_limit(240);
+        @ini_set('memory_limit', '512M');
+
         $request->validate([
-            'word_file' => 'required|file|max:25600',
+            'word_file' => 'required|file|max:51200',
         ]);
 
         $file = $request->file('word_file');
@@ -939,6 +945,9 @@ class AdminController extends Controller
     public function savePdfQuestions(Request $request, $packageId)
     {
         if ($redirect = $this->checkAdminAuth()) return $redirect;
+
+        @set_time_limit(180);
+        @ini_set('memory_limit', '512M');
 
         $data = TryoutDataStore::read();
         $items = $request->input('questions', []);

@@ -1520,6 +1520,75 @@ class CemerlangTryoutTest extends TestCase
         $this->assertCount(1, $parsedCb);
         $this->assertEquals('12.00', $parsedCb[0]['options']['B'] ?? null);
     }
+
+    public function test_50_questions_chunked_extraction_and_batch_refinement(): void
+    {
+        \App\Services\AiQuestionService::saveApiKey('AQ.Test50QuestionsKey');
+
+        // Build a 50-question document text
+        $docLines = [];
+        for ($n = 1; $n <= 50; $n++) {
+            $docLines[] = "{$n}. Berapakah hasil perhitungan ke-{$n}? A. {$n} B. " . ($n + 1) . " C. " . ($n + 2) . " D. " . ($n + 3);
+        }
+        $largeRawText = implode("\n", $docLines);
+
+        // Mock Http::pool + Http::post dynamically based on prompt content so each chunk returns its slice
+        \Illuminate\Support\Facades\Http::fake(function (\Illuminate\Http\Client\Request $request) {
+            $body = json_decode($request->body(), true);
+            $fullPrompt = '';
+            foreach (($body['contents'][0]['parts'] ?? []) as $p) {
+                $fullPrompt .= ($p['text'] ?? '') . "\n";
+            }
+
+            $questionsOut = [];
+            if (preg_match('/Bagian teks \d+/', $fullPrompt)) {
+                preg_match_all('/(?:^|\n)(\d+)\.\s+Berapakah hasil perhitungan ke-\d+\?/m', $fullPrompt, $m);
+                foreach (array_unique(array_map('intval', $m[1] ?? [])) as $num) {
+                    $questionsOut[] = [
+                        'number' => $num,
+                        'type' => 'pg',
+                        'text' => "Berapakah hasil perhitungan ke-{$num}?",
+                        'options' => ['A' => (string) $num, 'B' => (string) ($num + 1), 'C' => (string) ($num + 2), 'D' => (string) ($num + 3)],
+                        'correct_answer' => 'A',
+                        'explanation' => "Pembahasan soal {$num}.",
+                    ];
+                }
+            } else {
+                // refineQuestionsWithAi batch payload
+                $lastLine = trim(substr($fullPrompt, strrpos($fullPrompt, '[') ?: 0));
+                $items = json_decode($lastLine, true) ?: [];
+                foreach ($items as $it) {
+                    $questionsOut[] = [
+                        'index' => $it['index'],
+                        'text' => $it['text'],
+                        'options' => $it['options'],
+                        'explanation' => $it['explanation'] . ' (Dirapikan)',
+                    ];
+                }
+            }
+
+            return \Illuminate\Support\Facades\Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode(['questions' => $questionsOut]),
+                        ]],
+                    ],
+                ]],
+            ], 200);
+        });
+
+        $res = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi($largeRawText, 'Word (.docx)');
+        $this->assertTrue($res['success']);
+        $this->assertCount(50, $res['questions']);
+        $this->assertEquals(range(1, 50), array_column($res['questions'], 'number'));
+
+        // Batch refine all 50 questions cleanly (runs in 15-item chunks)
+        $refined = \App\Services\AiQuestionService::refineQuestionsWithAi($res['questions']);
+        $this->assertTrue($refined['used_ai']);
+        $this->assertCount(50, $refined['questions']);
+        $this->assertStringContainsString('(Dirapikan)', $refined['questions'][49]['explanation']);
+    }
 }
 
 

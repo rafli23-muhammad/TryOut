@@ -189,14 +189,13 @@ class AiQuestionService
         }
 
         $cleanText = trim($rawText);
-        $validImages = [];
-        $totalBytes = 0;
+        $validImageInfos = [];
         foreach ($imagePaths as $imgPath) {
             if (!is_string($imgPath) || !file_exists($imgPath) || !is_readable($imgPath)) {
                 continue;
             }
             $size = @filesize($imgPath);
-            if ($size === false || $size <= 500 || ($totalBytes + $size) > 15 * 1024 * 1024) {
+            if ($size === false || $size <= 500 || $size > 15 * 1024 * 1024) {
                 continue;
             }
             $ext = strtolower(pathinfo($imgPath, PATHINFO_EXTENSION));
@@ -208,21 +207,63 @@ class AiQuestionService
             };
             $rawBytes = @file_get_contents($imgPath);
             if (is_string($rawBytes) && $rawBytes !== '') {
-                $validImages[] = [
-                    'inline_data' => [
-                        'mime_type' => $mime,
-                        'data' => base64_encode($rawBytes),
+                $validImageInfos[] = [
+                    'size' => $size,
+                    'part' => [
+                        'inline_data' => [
+                            'mime_type' => $mime,
+                            'data' => base64_encode($rawBytes),
+                        ],
                     ],
                 ];
-                $totalBytes += $size;
-                if (count($validImages) >= 16) {
+                if (count($validImageInfos) >= 60) {
                     break;
                 }
             }
         }
 
-        if ($cleanText === '' && empty($validImages)) {
+        if ($cleanText === '' && empty($validImageInfos)) {
             return ['success' => false, 'error' => 'Konten teks dan gambar dokumen kosong.', 'questions' => []];
+        }
+
+        // Batch large image sets (> 10 images or > 14MB) in parallel chunks
+        if (count($validImageInfos) > 10 || array_sum(array_column($validImageInfos, 'size')) > 14 * 1024 * 1024) {
+            $imgChunks = self::chunkImageParts($validImageInfos, 10, 12 * 1024 * 1024);
+            $batchPayloads = [];
+            foreach ($imgChunks as $idx => $chunkParts) {
+                $chunkPromptParts = [
+                    ['text' => self::buildExtractionPrompt($sourceLabel, $packageTitle) . "\n(Bagian gambar " . ($idx + 1) . ' dari ' . count($imgChunks) . '. Ekstrak semua soal pada gambar-gambar ini beserta nomor aslinya.)'],
+                ];
+                if ($idx === 0 && $cleanText !== '') {
+                    $chunkPromptParts[] = ['text' => "Konten teks dokumen ({$sourceLabel}):\n\n" . mb_substr($rawText, 0, 60000)];
+                }
+                foreach ($chunkParts as $ip) {
+                    $chunkPromptParts[] = $ip;
+                }
+                $batchPayloads[] = $chunkPromptParts;
+            }
+
+            return self::executeBatchedPayloads($apiKey, $batchPayloads, $rawText);
+        }
+
+        // Batch very large text documents (> 18,000 chars or > 18 detected numbered questions) cleanly
+        $textChunks = self::splitLargeDocumentText($rawText, 14000, 15);
+        if (count($textChunks) > 1) {
+            $batchPayloads = [];
+            foreach ($textChunks as $idx => $chunkStr) {
+                $chunkPromptParts = [
+                    ['text' => self::buildExtractionPrompt($sourceLabel, $packageTitle) . "\n(Bagian teks " . ($idx + 1) . ' dari ' . count($textChunks) . '. Ekstrak semua soal pada bagian ini beserta nomor aslinya.)'],
+                    ['text' => "Konten teks dokumen ({$sourceLabel}):\n\n" . $chunkStr],
+                ];
+                if ($idx === 0) {
+                    foreach ($validImageInfos as $info) {
+                        $chunkPromptParts[] = $info['part'];
+                    }
+                }
+                $batchPayloads[] = $chunkPromptParts;
+            }
+
+            return self::executeBatchedPayloads($apiKey, $batchPayloads, $rawText);
         }
 
         $parts = [
@@ -231,8 +272,8 @@ class AiQuestionService
         if ($cleanText !== '') {
             $parts[] = ['text' => "Konten teks dokumen ({$sourceLabel}):\n\n" . mb_substr($rawText, 0, 120000)];
         }
-        foreach ($validImages as $imgPart) {
-            $parts[] = $imgPart;
+        foreach ($validImageInfos as $info) {
+            $parts[] = $info['part'];
         }
 
         return self::executeExtractionWithRecovery($apiKey, $parts, $rawText);
@@ -240,7 +281,7 @@ class AiQuestionService
 
     /**
      * Extract structured questions directly from a PDF file (including scanned/image PDFs,
-     * multi-column layouts, tables, and complex mathematical notation) via Gemini Multimodal API.
+     * multi-column layouts, large 20-50+ question booklets, and math formulas) via Gemini Multimodal API.
      */
     public static function extractQuestionsFromPdfWithAi(string $pdfPath, string $rawText = '', string $packageTitle = ''): array
     {
@@ -262,6 +303,17 @@ class AiQuestionService
         }
 
         $fileSize = filesize($pdfPath);
+        $pageCount = self::getPdfPageCount($pdfPath);
+
+        // For multi-page large PDFs (>= 5 pages or > 16MB), split into overlapping 4-page PDFs using poppler-utils
+        // so 20, 30, 50+ question booklets extract in parallel without output truncation or timeout.
+        if (($pageCount >= 5 || ($fileSize !== false && $fileSize > 16 * 1024 * 1024)) && self::canSplitPdfPages()) {
+            $chunkResult = self::extractLargePdfInPageChunks($apiKey, $pdfPath, max(1, $pageCount), $rawText, $packageTitle);
+            if ($chunkResult !== null) {
+                return $chunkResult;
+            }
+        }
+
         $parts = [['text' => self::buildExtractionPrompt('PDF (.pdf)', $packageTitle)]];
 
         // Attach PDF bytes directly if within Gemini inline limit (~18 MB)
@@ -274,9 +326,7 @@ class AiQuestionService
                 ],
             ];
         } elseif (trim($rawText) !== '') {
-            $parts[] = [
-                'text' => "Teks hasil ekstraksi PDF:\n" . mb_substr($rawText, 0, 120000),
-            ];
+            return self::extractQuestionsFromDocumentWithAi($rawText, [], 'PDF (.pdf)', $packageTitle);
         } else {
             return [
                 'success' => false,
@@ -288,13 +338,247 @@ class AiQuestionService
         return self::executeExtractionWithRecovery($apiKey, $parts, $rawText);
     }
 
+    protected static function getPdfPageCount(string $pdfPath): int
+    {
+        $pdfinfo = trim((string) @shell_exec('command -v pdfinfo 2>/dev/null'));
+        if ($pdfinfo === '') {
+            return 0;
+        }
+        $out = (string) @shell_exec(escapeshellcmd($pdfinfo) . ' ' . escapeshellarg($pdfPath) . ' 2>/dev/null');
+        if (preg_match('/Pages:\s*(\d+)/i', $out, $m)) {
+            return (int) $m[1];
+        }
+        return 0;
+    }
+
+    protected static function canSplitPdfPages(): bool
+    {
+        $sep = trim((string) @shell_exec('command -v pdfseparate 2>/dev/null'));
+        $uni = trim((string) @shell_exec('command -v pdfunite 2>/dev/null'));
+        return $sep !== '' && $uni !== '';
+    }
+
     /**
-     * Execute primary extraction call and automatically run one targeted recovery pass
+     * Split a large PDF into overlapping 4-page sub-PDFs and run extraction in parallel batches.
+     */
+    protected static function extractLargePdfInPageChunks(string $apiKey, string $pdfPath, int $totalPages, string $rawText, string $packageTitle): ?array
+    {
+        $tmpDir = sys_get_temp_dir() . '/pdf_chunks_' . uniqid();
+        if (!@mkdir($tmpDir, 0777, true)) {
+            return null;
+        }
+
+        try {
+            @shell_exec('pdfseparate ' . escapeshellarg($pdfPath) . ' ' . escapeshellarg($tmpDir . '/p_%04d.pdf') . ' 2>/dev/null');
+            $singlePages = glob($tmpDir . '/p_*.pdf') ?: [];
+            sort($singlePages);
+            if (count($singlePages) < 2) {
+                return null;
+            }
+
+            // Build overlapping 4-page ranges (stride 3, overlap 1) so questions split across pages remain intact
+            $windowSize = 4;
+            $stride = 3;
+            $batchPayloads = [];
+            $totalChunks = (int) ceil(max(1, count($singlePages) - 1) / $stride);
+
+            for ($start = 0, $chunkIdx = 0; $start < count($singlePages); $start += $stride, $chunkIdx++) {
+                $slice = array_slice($singlePages, $start, $windowSize);
+                if (empty($slice)) {
+                    break;
+                }
+                $chunkPdfPath = $tmpDir . '/chunk_' . $chunkIdx . '.pdf';
+                if (count($slice) === 1) {
+                    $chunkData = @file_get_contents($slice[0]);
+                } else {
+                    $cmd = 'pdfunite ' . implode(' ', array_map('escapeshellarg', $slice)) . ' ' . escapeshellarg($chunkPdfPath) . ' 2>/dev/null';
+                    @shell_exec($cmd);
+                    $chunkData = file_exists($chunkPdfPath) ? @file_get_contents($chunkPdfPath) : false;
+                }
+
+                if (!is_string($chunkData) || $chunkData === '' || strlen($chunkData) > 18 * 1024 * 1024) {
+                    continue;
+                }
+
+                $firstPage = $start + 1;
+                $lastPage = min(count($singlePages), $start + count($slice));
+                $batchPayloads[] = [
+                    ['text' => self::buildExtractionPrompt("PDF Halaman {$firstPage}-{$lastPage} dari {$totalPages}", $packageTitle) . "\n(Bagian halaman {$firstPage}–{$lastPage}: gunakan nomor halaman asli `page` mulai {$firstPage} dan pertahankan nomor soal asli dokumen.)"],
+                    [
+                        'inline_data' => [
+                            'mime_type' => 'application/pdf',
+                            'data' => base64_encode($chunkData),
+                        ],
+                    ],
+                ];
+
+                if ($lastPage >= count($singlePages)) {
+                    break;
+                }
+            }
+
+            if (empty($batchPayloads)) {
+                return null;
+            }
+
+            return self::executeBatchedPayloads($apiKey, $batchPayloads, $rawText);
+        } finally {
+            foreach (glob($tmpDir . '/*.pdf') ?: [] as $f) {
+                @unlink($f);
+            }
+            @rmdir($tmpDir);
+        }
+    }
+
+    protected static function chunkImageParts(array $imageInfos, int $maxCount, int $maxBytes): array
+    {
+        $chunks = [];
+        $cur = [];
+        $curBytes = 0;
+        foreach ($imageInfos as $info) {
+            if (!empty($cur) && (count($cur) >= $maxCount || ($curBytes + $info['size']) > $maxBytes)) {
+                $chunks[] = $cur;
+                $cur = [];
+                $curBytes = 0;
+            }
+            $cur[] = $info['part'];
+            $curBytes += $info['size'];
+        }
+        if (!empty($cur)) {
+            $chunks[] = $cur;
+        }
+        return $chunks;
+    }
+
+    /**
+     * Split long raw text into overlapping batches cleanly at question-number boundaries.
+     */
+    protected static function splitLargeDocumentText(string $rawText, int $maxChars = 14000, int $maxQuestionsPerChunk = 15): array
+    {
+        $trimmed = trim($rawText);
+        if ($trimmed === '') {
+            return [];
+        }
+
+        preg_match_all('/(?:^|\n)\s*(?:Soal\s*(?:No\.?\s*)?)?\d{1,3}[\.\)]\s+\S/mu', $trimmed, $qMatches, PREG_OFFSET_CAPTURE);
+        $offsets = array_map(fn($m) => $m[1], $qMatches[0] ?? []);
+
+        if (mb_strlen($trimmed) <= $maxChars && count($offsets) <= ($maxQuestionsPerChunk + 3)) {
+            return [$trimmed];
+        }
+
+        if (count($offsets) >= 8) {
+            $chunks = [];
+            $total = count($offsets);
+            $step = max(5, $maxQuestionsPerChunk - 1); // 1-question overlap
+            for ($i = 0; $i < $total; $i += $step) {
+                $startByte = ($i === 0) ? 0 : $offsets[$i];
+                $endIdx = $i + $maxQuestionsPerChunk;
+                $slice = ($endIdx < $total)
+                    ? substr($trimmed, $startByte, $offsets[$endIdx] - $startByte)
+                    : substr($trimmed, $startByte);
+                if (trim($slice) !== '') {
+                    $chunks[] = trim($slice);
+                }
+                if ($endIdx >= $total) {
+                    break;
+                }
+            }
+            if (!empty($chunks)) {
+                return $chunks;
+            }
+        }
+
+        // Line-based character chunking fallback
+        $lines = preg_split('/\r?\n/', $trimmed);
+        $chunks = [];
+        $buf = '';
+        foreach ($lines as $line) {
+            if ($buf !== '' && (mb_strlen($buf) + mb_strlen($line) + 1) > $maxChars) {
+                $chunks[] = trim($buf);
+                $buf = '';
+            }
+            $buf .= $line . "\n";
+        }
+        if (trim($buf) !== '') {
+            $chunks[] = trim($buf);
+        }
+        return $chunks ?: [$trimmed];
+    }
+
+    /**
+     * Execute multiple extraction payloads in parallel pools, merge, deduplicate, and recover missing numbers.
+     */
+    protected static function executeBatchedPayloads(string $apiKey, array $batchPayloads, string $rawText = ''): array
+    {
+        $allRaw = [];
+        $lastError = null;
+
+        // Run up to 3 concurrent requests per wave so we stay fast & polite on rate limits
+        foreach (array_chunk($batchPayloads, 3) as $wave) {
+            $responses = self::callGeminiBatch($apiKey, $wave, 90);
+            foreach ($responses as $res) {
+                if (!empty($res['success'])) {
+                    $decoded = self::decodeJsonPayload($res['text']);
+                    $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
+                    if (is_array($rawQuestions)) {
+                        foreach ($rawQuestions as $rq) {
+                            $allRaw[] = $rq;
+                        }
+                    }
+                } else {
+                    $lastError = $res['error'] ?? $lastError;
+                }
+            }
+        }
+
+        $normalized = self::normalizeAiQuestions($allRaw);
+        if (empty($normalized)) {
+            return [
+                'success' => false,
+                'error' => $lastError ?: 'AI tidak menemukan soal yang valid pada dokumen.',
+                'questions' => [],
+            ];
+        }
+
+        // Check if any numbers are still missing across all batches and run batched recovery
+        $missingNums = self::detectMissingQuestionNumbers($normalized, $rawText);
+        if (!empty($missingNums)) {
+            $recoveryPayloads = [];
+            $baseParts = $batchPayloads[0];
+            foreach (array_slice(array_chunk($missingNums, 12), 0, 4) as $missGroup) {
+                $missStr = implode(', ', $missGroup);
+                $recParts = $baseParts;
+                $recParts[] = [
+                    'text' => "PEMERIKSAAN KELENGKAPAN: Nomor soal [{$missStr}] belum terekstrak. Ekstrak soal nomor [{$missStr}] tersebut dalam JSON `{\"questions\":[...]}`.",
+                ];
+                $recoveryPayloads[] = $recParts;
+            }
+            foreach (self::callGeminiBatch($apiKey, $recoveryPayloads, 75) as $recRes) {
+                if (!empty($recRes['success'])) {
+                    $recDecoded = self::decodeJsonPayload($recRes['text']);
+                    $recRaw = $recDecoded['questions'] ?? (is_array($recDecoded) && isset($recDecoded[0]) ? $recDecoded : []);
+                    if (is_array($recRaw) && !empty($recRaw)) {
+                        $normalized = self::normalizeAiQuestions(array_merge($normalized, $recRaw));
+                    }
+                }
+            }
+        }
+
+        return [
+            'success' => !empty($normalized),
+            'error' => empty($normalized) ? 'AI tidak menemukan soal yang valid.' : null,
+            'questions' => $normalized,
+        ];
+    }
+
+    /**
+     * Execute primary extraction call and automatically run batched targeted recovery passes
      * if any numbered questions (e.g. gaps or trailing pages) were skipped or truncated.
      */
     protected static function executeExtractionWithRecovery(string $apiKey, array $parts, string $rawText = ''): array
     {
-        $response = self::callGemini($apiKey, $parts, 90);
+        $response = self::callGemini($apiKey, $parts, 95);
         if (!$response['success']) {
             return [
                 'success' => false,
@@ -309,20 +593,26 @@ class AiQuestionService
 
         if (!empty($normalized)) {
             $missingNums = self::detectMissingQuestionNumbers($normalized, $rawText);
-            if (!empty($missingNums) && count($missingNums) <= 25) {
-                $missingStr = implode(', ', $missingNums);
-                $recoveryParts = $parts;
-                $recoveryParts[] = [
-                    'text' => "PEMERIKSAAN KELENGKAPAN: Ekstraksi sebelumnya belum menyertakan nomor soal berikut: {$missingStr}. "
-                        . "Periksa ulang SELURUH halaman dokumen (kolom kiri, kolom kanan, tabel Benar/Salah majemuk, pilihan kotak centang, dan halaman terakhir), "
-                        . "lalu ekstrak HANYA soal nomor [{$missingStr}] tersebut dalam JSON `{\"questions\":[...]}`.",
-                ];
-                $recRes = self::callGemini($apiKey, $recoveryParts, 75);
-                if (!empty($recRes['success'])) {
-                    $recDecoded = self::decodeJsonPayload($recRes['text']);
-                    $recRaw = $recDecoded['questions'] ?? (is_array($recDecoded) && isset($recDecoded[0]) ? $recDecoded : []);
-                    if (is_array($recRaw) && !empty($recRaw)) {
-                        $normalized = self::normalizeAiQuestions(array_merge($normalized, $recRaw));
+            if (!empty($missingNums)) {
+                $recoveryPayloads = [];
+                foreach (array_slice(array_chunk($missingNums, 12), 0, 4) as $missGroup) {
+                    $missingStr = implode(', ', $missGroup);
+                    $recoveryParts = $parts;
+                    $recoveryParts[] = [
+                        'text' => "PEMERIKSAAN KELENGKAPAN: Ekstraksi sebelumnya belum menyertakan nomor soal berikut: {$missingStr}. "
+                            . "Periksa ulang SELURUH halaman dokumen (kolom kiri, kolom kanan, tabel Benar/Salah majemuk, pilihan kotak centang, dan halaman terakhir), "
+                            . "lalu ekstrak HANYA soal nomor [{$missingStr}] tersebut dalam JSON `{\"questions\":[...]}`.",
+                    ];
+                    $recoveryPayloads[] = $recoveryParts;
+                }
+
+                foreach (self::callGeminiBatch($apiKey, $recoveryPayloads, 75) as $recRes) {
+                    if (!empty($recRes['success'])) {
+                        $recDecoded = self::decodeJsonPayload($recRes['text']);
+                        $recRaw = $recDecoded['questions'] ?? (is_array($recDecoded) && isset($recDecoded[0]) ? $recDecoded : []);
+                        if (is_array($recRaw) && !empty($recRaw)) {
+                            $normalized = self::normalizeAiQuestions(array_merge($normalized, $recRaw));
+                        }
                     }
                 }
             }
@@ -410,55 +700,128 @@ class AiQuestionService
             ];
         }
 
-        $prompt = "Rapikan soal ujian berikut:\n"
-            . "1. Bersihkan typo OCR/PDF dan format rumus matematika dengan KaTeX (\$...\$ atau \$\$...\$\$).\n"
-            . "2. Pertahankan panah '→' bila sudah ada atau format langkah pembahasan dengan rapi.\n"
-            . "3. Jika explanation masih generik ('Pembahasan hasil ekstraksi berkas PDF.' atau 'Pembahasan belum tersedia.'), tuliskan pembahasan singkat yang jelas dan benar sesuai kunci jawaban.\n"
-            . "Kembalikan JSON valid: {\"questions\":[{\"index\":0,\"text\":\"...\",\"options\":{\"A\":\"...\"},\"explanation\":\"...\"}]}\n\n"
-            . json_encode($payloadItems, JSON_UNESCAPED_UNICODE);
-
-        $response = self::callGemini($apiKey, [['text' => $prompt]], 60);
-        if (!$response['success']) {
-            return [
-                'questions' => $locallyRefined,
-                'used_ai' => false,
-                'warning' => $response['error'],
-            ];
+        // Batch into groups of 15 so even 30-50+ questions refine without JSON truncation
+        $batchPayloads = [];
+        foreach (array_chunk($payloadItems, 15) as $chunk) {
+            $prompt = "Rapikan soal ujian berikut:\n"
+                . "1. Bersihkan typo OCR/PDF dan format pecahan/akar dengan KaTeX (\$...\$) sambil menjaga simbol himpunan/perbandingan dalam Unicode bersih.\n"
+                . "2. Pertahankan panah '→' bila sudah ada atau format langkah pembahasan dengan rapi.\n"
+                . "3. Jika explanation masih generik ('Pembahasan hasil ekstraksi berkas PDF.' atau 'Pembahasan belum tersedia.'), tuliskan pembahasan singkat yang jelas dan benar sesuai kunci jawaban.\n"
+                . "Kembalikan JSON valid: {\"questions\":[{\"index\":0,\"text\":\"...\",\"options\":{\"A\":\"...\"},\"explanation\":\"...\"}]}\n\n"
+                . json_encode($chunk, JSON_UNESCAPED_UNICODE);
+            $batchPayloads[] = [['text' => $prompt]];
         }
 
-        $decoded = self::decodeJsonPayload($response['text']);
-        $aiList = $decoded['questions'] ?? [];
-        if (!is_array($aiList) || empty($aiList)) {
-            return [
-                'questions' => $locallyRefined,
-                'used_ai' => false,
-            ];
-        }
+        $usedAnyAi = false;
+        $lastWarning = null;
 
-        foreach ($aiList as $aiItem) {
-            $idx = $aiItem['index'] ?? null;
-            if ($idx !== null && isset($locallyRefined[$idx])) {
-                if (!empty($aiItem['text'])) {
-                    $locallyRefined[$idx]['text'] = trim((string) $aiItem['text']);
+        foreach (array_chunk($batchPayloads, 3) as $wave) {
+            foreach (self::callGeminiBatch($apiKey, $wave, 75) as $response) {
+                if (empty($response['success'])) {
+                    $lastWarning = $response['error'] ?? $lastWarning;
+                    continue;
                 }
-                if (!empty($aiItem['options']) && is_array($aiItem['options'])) {
-                    $locallyRefined[$idx]['options'] = array_merge($locallyRefined[$idx]['options'], $aiItem['options']);
+                $decoded = self::decodeJsonPayload($response['text']);
+                $aiList = $decoded['questions'] ?? [];
+                if (!is_array($aiList) || empty($aiList)) {
+                    continue;
                 }
-                if (!empty($aiItem['explanation'])) {
-                    $locallyRefined[$idx]['explanation'] = trim((string) $aiItem['explanation']);
+                $usedAnyAi = true;
+                foreach ($aiList as $aiItem) {
+                    $idx = $aiItem['index'] ?? null;
+                    if ($idx !== null && isset($locallyRefined[$idx])) {
+                        if (!empty($aiItem['text'])) {
+                            $locallyRefined[$idx]['text'] = trim((string) $aiItem['text']);
+                        }
+                        if (!empty($aiItem['options']) && is_array($aiItem['options'])) {
+                            $locallyRefined[$idx]['options'] = array_merge($locallyRefined[$idx]['options'], $aiItem['options']);
+                        }
+                        if (!empty($aiItem['explanation'])) {
+                            $locallyRefined[$idx]['explanation'] = trim((string) $aiItem['explanation']);
+                        }
+                        $locallyRefined[$idx] = PdfQuestionExtractor::aiRefineQuestion($locallyRefined[$idx]);
+                    }
                 }
-                $locallyRefined[$idx] = PdfQuestionExtractor::aiRefineQuestion($locallyRefined[$idx]);
             }
         }
 
-        return [
+        $res = [
             'questions' => $locallyRefined,
-            'used_ai' => true,
+            'used_ai' => $usedAnyAi,
         ];
+        if (!$usedAnyAi && $lastWarning) {
+            $res['warning'] = $lastWarning;
+        }
+        return $res;
     }
 
     /**
-     * Execute HTTP POST to Gemini REST API with automatic fallback across supported models.
+     * Execute multiple Gemini prompts concurrently using Http::pool, with per-item model fallback on errors.
+     */
+    protected static function callGeminiBatch(string $apiKey, array $partsList, int $timeoutSeconds = 90): array
+    {
+        if (empty($partsList)) {
+            return [];
+        }
+        if (count($partsList) === 1) {
+            return [self::callGemini($apiKey, $partsList[0], $timeoutSeconds)];
+        }
+
+        $configured = trim((string) env('GEMINI_MODEL', ''));
+        $primaryModel = $configured !== '' ? $configured : self::DEFAULT_MODEL;
+        $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . $primaryModel . ':generateContent';
+
+        $poolResponses = Http::pool(function ($pool) use ($apiKey, $partsList, $url, $timeoutSeconds) {
+            $reqs = [];
+            foreach ($partsList as $k => $parts) {
+                $reqs[] = $pool->as((string) $k)
+                    ->timeout($timeoutSeconds)
+                    ->withHeaders([
+                        'Content-Type' => 'application/json',
+                        'x-goog-api-key' => $apiKey,
+                    ])
+                    ->post($url, [
+                        'contents' => [[
+                            'role' => 'user',
+                            'parts' => $parts,
+                        ]],
+                        'generationConfig' => [
+                            'temperature' => 0.1,
+                            'maxOutputTokens' => 32768,
+                            'responseMimeType' => 'application/json',
+                        ],
+                    ]);
+            }
+            return $reqs;
+        });
+
+        $results = [];
+        foreach ($partsList as $k => $parts) {
+            $resp = $poolResponses[(string) $k] ?? ($poolResponses[$k] ?? null);
+            if ($resp instanceof \Illuminate\Http\Client\Response && $resp->successful()) {
+                $json = $resp->json();
+                $textParts = [];
+                foreach (($json['candidates'][0]['content']['parts'] ?? []) as $p) {
+                    if (empty($p['thought']) && isset($p['text'])) {
+                        $textParts[] = $p['text'];
+                    }
+                }
+                $text = implode('', $textParts);
+                if (trim($text) !== '') {
+                    $results[] = ['success' => true, 'error' => null, 'text' => $text];
+                    continue;
+                }
+            }
+
+            // Fallback to full sequential callGemini (model fallback + retry) for any failed pool item
+            $results[] = self::callGemini($apiKey, $parts, $timeoutSeconds);
+        }
+
+        return $results;
+    }
+
+    /**
+     * Execute HTTP POST to Gemini REST API with automatic fallback across supported models and transient retry.
      */
     protected static function callGemini(string $apiKey, array $parts, int $timeoutSeconds = 60): array
     {
@@ -473,59 +836,79 @@ class AiQuestionService
         foreach ($models as $idx => $model) {
             $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . $model . ':generateContent';
 
-            try {
-                $response = Http::timeout($timeoutSeconds)
-                    ->withHeaders([
-                        'Content-Type' => 'application/json',
-                        'x-goog-api-key' => $apiKey,
-                    ])
-                    ->post($url, [
-                        'contents' => [
-                            [
-                                'role' => 'user',
-                                'parts' => $parts,
+            for ($attempt = 0; $attempt < 2; $attempt++) {
+                try {
+                    $response = Http::timeout($timeoutSeconds)
+                        ->withHeaders([
+                            'Content-Type' => 'application/json',
+                            'x-goog-api-key' => $apiKey,
+                        ])
+                        ->post($url, [
+                            'contents' => [
+                                [
+                                    'role' => 'user',
+                                    'parts' => $parts,
+                                ],
                             ],
-                        ],
-                        'generationConfig' => [
-                            'temperature' => 0.1,
-                            'maxOutputTokens' => 32768,
-                            'responseMimeType' => 'application/json',
-                        ],
-                    ]);
+                            'generationConfig' => [
+                                'temperature' => 0.1,
+                                'maxOutputTokens' => 32768,
+                                'responseMimeType' => 'application/json',
+                            ],
+                        ]);
 
-                if (!$response->successful()) {
-                    $body = $response->json();
-                    $errMsg = $body['error']['message'] ?? ('HTTP ' . $response->status());
-                    $lastError = 'Gemini AI error: ' . $errMsg;
-                    Log::warning("Gemini API ({$model}) request failed: " . $errMsg);
+                    if (!$response->successful()) {
+                        $status = $response->status();
+                        $body = $response->json();
+                        $errMsg = $body['error']['message'] ?? ('HTTP ' . $status);
+                        $lastError = 'Gemini AI error: ' . $errMsg;
+                        Log::warning("Gemini API ({$model}) request failed: " . $errMsg);
 
-                    $isModelUnavailable = $response->status() === 404
-                        || preg_match('/no longer available|not found|not supported|deprecated/i', $errMsg);
-                    if ($isModelUnavailable && $idx < count($models) - 1) {
+                        if (in_array($status, [429, 500, 502, 503, 504], true)) {
+                            if ($attempt === 0) {
+                                sleep(1);
+                                continue;
+                            }
+                            if ($idx < count($models) - 1) {
+                                break; // try next model
+                            }
+                        }
+
+                        $isModelUnavailable = $status === 404
+                            || preg_match('/no longer available|not found|not supported|deprecated/i', $errMsg);
+                        if ($isModelUnavailable && $idx < count($models) - 1) {
+                            break; // try next model
+                        }
+
+                        return ['success' => false, 'error' => $lastError, 'text' => ''];
+                    }
+
+                    $json = $response->json();
+                    $textParts = [];
+                    foreach (($json['candidates'][0]['content']['parts'] ?? []) as $p) {
+                        if (empty($p['thought']) && isset($p['text'])) {
+                            $textParts[] = $p['text'];
+                        }
+                    }
+                    $text = implode('', $textParts);
+
+                    if (trim($text) === '') {
+                        return ['success' => false, 'error' => 'Respons AI kosong.', 'text' => ''];
+                    }
+
+                    return ['success' => true, 'error' => null, 'text' => $text];
+                } catch (\Throwable $e) {
+                    $lastError = 'Koneksi ke Gemini AI gagal: ' . $e->getMessage();
+                    Log::warning("Gemini API ({$model}) exception: " . $e->getMessage());
+                    if ($attempt === 0) {
+                        sleep(1);
                         continue;
                     }
-
+                    if ($idx < count($models) - 1) {
+                        break;
+                    }
                     return ['success' => false, 'error' => $lastError, 'text' => ''];
                 }
-
-                $json = $response->json();
-                $textParts = [];
-                foreach (($json['candidates'][0]['content']['parts'] ?? []) as $p) {
-                    if (empty($p['thought']) && isset($p['text'])) {
-                        $textParts[] = $p['text'];
-                    }
-                }
-                $text = implode('', $textParts);
-
-                if (trim($text) === '') {
-                    return ['success' => false, 'error' => 'Respons AI kosong.', 'text' => ''];
-                }
-
-                return ['success' => true, 'error' => null, 'text' => $text];
-            } catch (\Throwable $e) {
-                $lastError = 'Koneksi ke Gemini AI gagal: ' . $e->getMessage();
-                Log::warning("Gemini API ({$model}) exception: " . $e->getMessage());
-                return ['success' => false, 'error' => $lastError, 'text' => ''];
             }
         }
 

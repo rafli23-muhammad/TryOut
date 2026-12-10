@@ -27,9 +27,12 @@ RUN install-php-extensions \
     pcntl
 
 # PHP production configuration
-RUN echo "memory_limit = 256M" > /usr/local/etc/php/conf.d/docker-php-ram.ini \
+RUN echo "memory_limit = 512M" > /usr/local/etc/php/conf.d/docker-php-ram.ini \
     && echo "upload_max_filesize = 64M" >> /usr/local/etc/php/conf.d/docker-php-ram.ini \
     && echo "post_max_size = 64M" >> /usr/local/etc/php/conf.d/docker-php-ram.ini \
+    && echo "max_execution_time = 300" >> /usr/local/etc/php/conf.d/docker-php-ram.ini \
+    && echo "max_input_time = 180" >> /usr/local/etc/php/conf.d/docker-php-ram.ini \
+    && echo "max_input_vars = 10000" >> /usr/local/etc/php/conf.d/docker-php-ram.ini \
     && echo "variables_order = 'EGPCS'" >> /usr/local/etc/php/conf.d/docker-php-ram.ini
 
 # Install Composer from official image

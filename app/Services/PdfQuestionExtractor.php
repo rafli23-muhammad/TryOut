@@ -490,8 +490,8 @@ class PdfQuestionExtractor
                 continue;
             }
 
-            // 1. Detect Question start: "1. ", "1) ", "No. 1. ", "Soal 1: ", "Soal No. 1 "
-            if (preg_match('/^(?:(?:Soal(?:\s+No\.?)?|No\.?)\s*)?(\d+)[\.\)\:]\s*(.+)$/i', $trimmed, $m)) {
+            // 1. Detect Question start: "1. ", "1) ", "(1) ", "No. 1. ", "Soal 1: ", "Soal No. 1 "
+            if (preg_match('/^(?:(?:Soal(?:\s+No\.?)?|No\.?)\s*)?\(?(\d{1,3})(?:[\.\)\:])(?:\s+|(?=[A-Za-z]))(.+)$/i', $trimmed, $m)) {
                 $num = (int) $m[1];
                 $restText = trim($m[2]);
                 $lastNum = $currentQ ? $currentQ['number'] : 0;
@@ -500,7 +500,7 @@ class PdfQuestionExtractor
                 // Accept consecutive number, OR first question up to #50, OR monotonic jump <= 5 when current question already has options/content
                 $isFirstQuestion = ($currentQ === null && empty($questions) && $num >= 1 && $num <= 50);
                 $isConsecutive = ($currentQ !== null && $num === $expectedNext);
-                $isSmallJump = ($currentQ !== null && $num > $lastNum && $num <= $lastNum + 5 && (!empty($currentQ['options']) || $currentSection === 'answer' || $currentSection === 'explanation'));
+                $isSmallJump = ($currentQ !== null && $num > $lastNum && $num <= $lastNum + 5 && (!empty($currentQ['options']) || mb_strlen($currentQ['text']) >= 30 || $currentSection === 'answer' || $currentSection === 'explanation'));
 
                 if (($isFirstQuestion || $isConsecutive || $isSmallJump) && $num <= 250) {
                     if ($currentQ && !empty($currentQ['text'])) {
