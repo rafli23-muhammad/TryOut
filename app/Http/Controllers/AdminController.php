@@ -714,12 +714,25 @@ class AdminController extends Controller
         return $this->parseRowToQuestion($mappedRow, $packageId, $number);
     }
 
+    protected function normalizeExcelQuestionType(string $rawType): string
+    {
+        $t = strtolower(trim($rawType));
+        $t = preg_replace('/[\s\-]+/', '_', $t) ?? $t;
+        if (in_array($t, ['mcma', 'pgk', 'pg_kompleks', 'pilihan_ganda_kompleks', 'multi', 'multi_choice', 'checkbox'], true)) {
+            return 'mcma';
+        }
+        if (in_array($t, ['matrix_tf', 'matrix', 'tabel_benar_salah', 'benar_salah_majemuk', 'bs_majemuk'], true)) {
+            return 'matrix_tf';
+        }
+        if (in_array($t, ['tf', 'benar_salah', 'benar/salah', 'true_false', 'bs'], true)) {
+            return 'tf';
+        }
+        return 'pg';
+    }
+
     protected function parseRowToQuestion(array $row, string $packageId, int $number): ?array
     {
-        $type = strtolower(trim((string) ($row[1] ?? 'pg')));
-        if (!in_array($type, ['pg', 'mcma', 'tf'])) {
-            $type = 'pg';
-        }
+        $type = $this->normalizeExcelQuestionType((string) ($row[1] ?? 'pg'));
 
         $text = trim((string) ($row[2] ?? ''));
         if ($text === '') return null;
@@ -732,7 +745,13 @@ class AdminController extends Controller
         $rawKey = trim((string) ($row[8] ?? ''));
         $explanation = trim((string) ($row[9] ?? ''));
 
+        // Auto-promote pg -> mcma if key explicitly lists multiple options (e.g. "A, C")
+        if ($type === 'pg' && preg_match('/^[A-Ea-e](\s*,\s*[A-Ea-e])+$/', $rawKey)) {
+            $type = 'mcma';
+        }
+
         $options = [];
+        $statements = [];
         $correctAnswer = null;
 
         if ($type === 'pg') {
@@ -752,18 +771,31 @@ class AdminController extends Controller
                 'D' => $optD,
                 'E' => $optE,
             ], fn($v) => $v !== '');
-            $parts = explode(',', $rawKey);
-            $correctAnswer = array_values(array_filter(array_map('trim', array_map('strtoupper', $parts))));
+            $parts = preg_split('/\s*[,;]\s*/', strtoupper($rawKey)) ?: [];
+            $correctAnswer = array_values(array_filter(array_map('trim', $parts)));
             if (empty($correctAnswer)) $correctAnswer = ['A'];
         } elseif ($type === 'tf') {
             $options = [
                 'Benar' => 'Benar (True)',
                 'Salah' => 'Salah (False)',
             ];
-            $correctAnswer = (stripos($rawKey, 'salah') !== false || stripos($rawKey, 'false') !== false) ? 'Salah' : 'Benar';
+            $correctAnswer = (stripos($rawKey, 'salah') !== false || stripos($rawKey, 'false') !== false || strtoupper($rawKey) === 'S') ? 'Salah' : 'Benar';
+        } elseif ($type === 'matrix_tf') {
+            $candidates = array_values(array_filter([$optA, $optB, $optC, $optD, $optE], fn($v) => $v !== ''));
+            if (count($candidates) === 1 && preg_match('/[\r\n;\|]/', $candidates[0])) {
+                $candidates = array_values(array_filter(array_map('trim', preg_split('/[\r\n;\|]+/', $candidates[0]) ?: [])));
+            }
+            $statements = $candidates;
+            $options = $statements;
+            $keyParts = preg_split('/\s*[,;|]\s*/', $rawKey) ?: [];
+            $correctAnswer = [];
+            foreach ($statements as $sIdx => $st) {
+                $kv = strtolower(trim((string) ($keyParts[$sIdx] ?? 'Benar')));
+                $correctAnswer[(string) $sIdx] = (in_array($kv, ['salah', 's', 'false', 'tidak', '0'], true) || str_contains($kv, 'salah')) ? 'Salah' : 'Benar';
+            }
         }
 
-        return [
+        $record = [
             'id' => uniqid('q_' . $type . '_'),
             'package_id' => $packageId,
             'type' => $type,
@@ -774,6 +806,10 @@ class AdminController extends Controller
             'explanation' => $explanation ?: 'Pembahasan belum tersedia.',
             'created_at' => date('Y-m-d H:i:s'),
         ];
+        if (!empty($statements)) {
+            $record['statements'] = $statements;
+        }
+        return $record;
     }
 
     // --- GENERATE SOAL DARI PDF & PENGATURAN AI ---
@@ -1083,7 +1119,7 @@ class AdminController extends Controller
             $qText = trim((string) ($item['text'] ?? ''));
             if ($qText === '') continue;
 
-            $type = $item['type'] ?? 'pg';
+            $type = $this->normalizeExcelQuestionType((string) ($item['type'] ?? 'pg'));
             $options = [];
             $statements = [];
             $correct = $item['correct_answer'] ?? 'A';
@@ -1097,28 +1133,46 @@ class AdminController extends Controller
                     'E' => trim((string) ($item['option_e'] ?? '')),
                 ], fn($v) => $v !== '');
 
-                if ($type === 'mcma' && is_string($correct)) {
-                    $correct = array_values(array_filter(array_map('trim', explode(',', $correct))));
+                if ($type === 'mcma') {
+                    if (is_string($correct)) {
+                        $rawStr = trim($correct);
+                        if (preg_match('/^[A-Ea-e]{2,5}$/', $rawStr)) {
+                            $correct = str_split(strtoupper($rawStr));
+                        } else {
+                            $parts = preg_split('/\s*(?:,|;|&|\bdan\b)\s*/i', strtoupper($rawStr)) ?: [];
+                            $correct = array_values(array_filter(array_map(fn($v) => preg_match('/^([A-E])/', trim($v), $m) ? $m[1] : '', $parts)));
+                        }
+                    } elseif (is_array($correct)) {
+                        $correct = array_values(array_filter(array_map(fn($v) => strtoupper(trim((string) $v)), $correct)));
+                    }
+                    if (empty($correct)) {
+                        $correct = ['A'];
+                    }
+                } else {
+                    $single = is_array($correct) ? (string) ($correct[0] ?? 'A') : (string) $correct;
+                    $correct = preg_match('/^([A-Ea-e])/', trim($single), $m) ? strtoupper($m[1]) : 'A';
                 }
             } elseif ($type === 'tf') {
                 $options = [
                     'Benar' => 'Benar (True)',
                     'Salah' => 'Salah (False)',
                 ];
+                $rawTf = strtolower(trim((string) (is_array($correct) ? ($correct[0] ?? 'Benar') : $correct)));
+                $correct = (in_array($rawTf, ['salah', 's', 'false', 'tidak', '0'], true) || str_contains($rawTf, 'salah')) ? 'Salah' : 'Benar';
             } elseif ($type === 'matrix_tf') {
                 $rawStatements = (array) ($item['matrix_statements'] ?? []);
-                foreach ($rawStatements as $st) {
-                    if (trim((string) $st) !== '') {
-                        $statements[] = trim((string) $st);
+                $rawMatrixAns = (array) ($item['correct_matrix'] ?? []);
+                $correct = [];
+                foreach ($rawStatements as $origIdx => $st) {
+                    $cleanSt = trim((string) $st);
+                    if ($cleanSt !== '') {
+                        $newIdx = count($statements);
+                        $statements[] = $cleanSt;
+                        $val = $rawMatrixAns[$origIdx] ?? ($rawMatrixAns[$newIdx] ?? 'Benar');
+                        $correct[(string) $newIdx] = (strcasecmp(trim((string) $val), 'Salah') === 0) ? 'Salah' : 'Benar';
                     }
                 }
                 $options = $statements;
-                $rawMatrixAns = (array) ($item['correct_matrix'] ?? []);
-                $correct = [];
-                foreach ($statements as $sIdx => $st) {
-                    $val = $rawMatrixAns[$sIdx] ?? 'Benar';
-                    $correct[(string) $sIdx] = (strcasecmp((string) $val, 'Salah') === 0) ? 'Salah' : 'Benar';
-                }
             }
 
             $image = !empty($item['image']) ? trim($item['image']) : null;

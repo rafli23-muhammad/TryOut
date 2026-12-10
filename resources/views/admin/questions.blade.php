@@ -67,8 +67,8 @@
                             {{ $q['number'] ?? ($index + 1) }}
                         </span>
                         <span class="text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-md
-                            {{ $q['type'] === 'pg' ? 'bg-blue-100 text-blue-800' : ($q['type'] === 'mcma' ? 'bg-purple-100 text-purple-800' : 'bg-amber-100 text-amber-800') }}">
-                            {{ $q['type'] === 'pg' ? 'Pilihan Ganda' : ($q['type'] === 'mcma' ? 'MCMA (Multi-Select)' : 'Benar / Salah') }}
+                            {{ $q['type'] === 'pg' ? 'bg-blue-100 text-blue-800' : ($q['type'] === 'mcma' ? 'bg-purple-100 text-purple-800' : ($q['type'] === 'matrix_tf' ? 'bg-teal-100 text-teal-800' : 'bg-amber-100 text-amber-800')) }}">
+                            {{ $q['type'] === 'pg' ? 'Pilihan Ganda' : ($q['type'] === 'mcma' ? 'MCMA (Multi-Select)' : ($q['type'] === 'matrix_tf' ? 'Tabel Benar / Salah' : 'Benar / Salah')) }}
                         </span>
                         <span class="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
                             Kunci: <b>{{ is_array($q['correct_answer']) ? implode(', ', $q['correct_answer']) : $q['correct_answer'] }}</b>

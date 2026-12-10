@@ -1909,6 +1909,131 @@ class CemerlangTryoutTest extends TestCase
         $this->assertStringContainsString('Bahasa Indonesia nomor 1:', $res['questions'][0]['text']);
         $this->assertStringContainsString('Matematika nomor 1:', $res['questions'][15]['text']);
     }
+
+    public function test_question_type_normalization_fixes_mcma_matrix_tf_excel_and_local_stream(): void
+    {
+        \App\Services\AiQuestionService::saveApiKey('AQ.TestTypeNormKey');
+
+        // 1. AI returning noisy/mismatched question types
+        $aiPayload = [
+            'last_question_number' => 4,
+            'questions' => [
+                [
+                    'number' => 1,
+                    'type' => 'pg', // mislabeled PG with checkboxes & numeric list options & "A dan C"
+                    'text' => 'Pilih lebih dari satu pernyataan waktu populasi stabil:',
+                    'options' => ['☐ 10.00', '☐ 12.00', '☐ 14.00', '☐ 16.00'],
+                    'correct_answer' => 'A dan C',
+                    'explanation' => 'Kunci A dan C.',
+                ],
+                [
+                    'number' => 2,
+                    'type' => 'tf', // mislabeled single 'tf' even though statements array has 3 object rows
+                    'text' => 'Tentukan sesuai atau tidak sesuai untuk pernyataan berikut:',
+                    'statements' => [
+                        ['statement' => 'Grafik terbuka ke atas', 'answer' => 'Sesuai'],
+                        ['statement' => 'Memotong garis y = -18', 'answer' => 'Tidak Sesuai'],
+                        ['statement' => 'Tidak melalui kuadran III', 'answer' => 'Benar'],
+                    ],
+                    'explanation' => 'Analisis parabola.',
+                ],
+                [
+                    'number' => 3,
+                    'type' => 'pg', // mislabeled PG when options are literally only Benar / Salah
+                    'text' => 'Jumlah sudut dalam segitiga adalah 180 derajat.',
+                    'options' => ['A' => 'Benar', 'B' => 'Salah'],
+                    'correct_answer' => 'Benar',
+                    'explanation' => 'Total sudut segitiga Euclidean = 180°.',
+                ],
+                [
+                    'number' => 4,
+                    'type' => 'pg', // legitimate PG (1)(2)(3) question with A-E choices stays 'pg'
+                    'text' => 'Diketahui (1) x > 0, (2) x genap. Yang benar adalah...',
+                    'options' => ['A' => '(1) dan (2)', 'B' => '(1) saja', 'C' => '(2) saja', 'D' => 'Tidak ada'],
+                    'correct_answer' => 'A',
+                    'explanation' => 'Keduanya benar.',
+                ],
+            ],
+        ];
+
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::response([
+                'candidates' => [['content' => ['parts' => [['text' => json_encode($aiPayload)]]]]],
+            ], 200),
+        ]);
+
+        $res = \App\Services\AiQuestionService::extractQuestionsFromTextWithAi('Tes Normalisasi Tipe');
+        $this->assertTrue($res['success']);
+        $this->assertCount(4, $res['questions']);
+
+        // Q1 -> promoted to mcma with A..D keys and ['A', 'C']
+        $this->assertEquals('mcma', $res['questions'][0]['type']);
+        $this->assertEquals('10.00', $res['questions'][0]['options']['A']);
+        $this->assertEquals(['A', 'C'], $res['questions'][0]['correct_answer']);
+
+        // Q2 -> promoted to matrix_tf with 3 clean string statements and Benar/Salah keys
+        $this->assertEquals('matrix_tf', $res['questions'][1]['type']);
+        $this->assertCount(3, $res['questions'][1]['statements']);
+        $this->assertEquals(['0' => 'Benar', '1' => 'Salah', '2' => 'Benar'], $res['questions'][1]['correct_answer']);
+
+        // Q3 -> converted to tf
+        $this->assertEquals('tf', $res['questions'][2]['type']);
+        $this->assertEquals('Benar', $res['questions'][2]['correct_answer']);
+
+        // Q4 -> stays pg
+        $this->assertEquals('pg', $res['questions'][3]['type']);
+        $this->assertEquals('A', $res['questions'][3]['correct_answer']);
+
+        // 2. Local PdfQuestionExtractor stream detection for checkbox MCMA and matrix_tf tables
+        $streamText = "1. Pada pukul berapa populasi stabil?\n☐ 10.00\n☐ 12.00\n☐ 14.00\nKunci: A, C\n"
+            . "2. Tentukan benar atau salah pernyataan berikut:\nPernyataan | Benar | Salah\n"
+            . "Grafik terbuka ke atas\nMemotong garis y = -18\nKunci: Benar, Salah";
+        $localParsed = \App\Services\PdfQuestionExtractor::parseQuestionsStream($streamText, 'pkg_utbk_2026');
+        $this->assertCount(2, $localParsed);
+        $this->assertEquals('mcma', $localParsed[0]['type']);
+        $this->assertEquals('matrix_tf', $localParsed[1]['type']);
+        $this->assertCount(2, $localParsed[1]['statements']);
+        $this->assertEquals(['0' => 'Benar', '1' => 'Salah'], $localParsed[1]['correct_answer']);
+
+        // 3. Excel CSV import supporting matrix_tf and PGK alias
+        $csvPath = tempnam(sys_get_temp_dir(), 'csvtype_') . '.csv';
+        file_put_contents($csvPath, "No,Tipe Soal,Pertanyaan,Opsi A,Opsi B,Opsi C,Opsi D,Opsi E,Kunci Jawaban,Pembahasan\n"
+            . "1,matrix_tf,\"Cek pernyataan berikut\",\"Pernyataan 1\",\"Pernyataan 2\",,,,\"Benar,Salah\",\"Pembahasan tabel\"\n"
+            . "2,PGK,\"Pilih yang prima\",\"2\",\"4\",\"5\",,,\"A,C\",\"2 dan 5 prima\"\n");
+        $csvFile = new \Illuminate\Http\UploadedFile($csvPath, 'soal_tipe.csv', 'text/csv', null, true);
+
+        $adminSession = ['admin_id' => 'usr_admin', 'admin_username' => 'admin'];
+        $impRes = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/import-excel', [
+            'excel_file' => $csvFile,
+            'ai_refine' => '0',
+        ]);
+        $impRes->assertRedirect('/admin/packages/pkg_utbk_2026/questions');
+        @unlink($csvPath);
+
+        $savedQs = collect(TryoutDataStore::read()['questions'])->where('package_id', 'pkg_utbk_2026')->values();
+        $matrixSaved = $savedQs->firstWhere('text', 'Cek pernyataan berikut');
+        $mcmaSaved = $savedQs->firstWhere('text', 'Pilih yang prima');
+        $this->assertEquals('matrix_tf', $matrixSaved['type']);
+        $this->assertEquals(['0' => 'Benar', '1' => 'Salah'], $matrixSaved['correct_answer']);
+        $this->assertEquals('mcma', $mcmaSaved['type']);
+        $this->assertEquals(['A', 'C'], $mcmaSaved['correct_answer']);
+
+        // 4. savePdfQuestions preserves sparse matrix keys cleanly
+        $saveSparse = $this->withSession($adminSession)->post('/admin/packages/pkg_utbk_2026/pdf/save', [
+            'questions' => [[
+                'type' => 'matrix_tf',
+                'text' => 'Uji indeks sparse matrix',
+                'matrix_statements' => [0 => 'Baris satu', 2 => 'Baris tiga'],
+                'correct_matrix' => [0 => 'Salah', 2 => 'Benar'],
+                'explanation' => 'Ok.',
+            ]],
+        ]);
+        $saveSparse->assertRedirect('/admin/packages/pkg_utbk_2026/questions');
+        $sparseQ = collect(TryoutDataStore::read()['questions'])->last();
+        $this->assertEquals('matrix_tf', $sparseQ['type']);
+        $this->assertEquals(['Baris satu', 'Baris tiga'], $sparseQ['statements']);
+        $this->assertEquals(['0' => 'Salah', '1' => 'Benar'], $sparseQ['correct_answer']);
+    }
 }
 
 

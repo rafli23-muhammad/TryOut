@@ -362,7 +362,7 @@ class DocxQuestionExtractor
                         }
                     }
                 } else {
-                    $lines[] = implode(' ', $cellTexts);
+                    $lines[] = count($cellTexts) > 1 ? implode(' | ', $cellTexts) : $cellTexts[0];
                 }
             }
             return;

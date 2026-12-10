@@ -69,8 +69,14 @@
                 <!-- Card Header -->
                 @php
                     $qType = $item['type'] ?? 'pg';
+                    if (!in_array($qType, ['pg', 'mcma', 'tf', 'matrix_tf'], true)) {
+                        $qType = 'pg';
+                    }
                     $matrixStmts = $item['statements'] ?? ($qType === 'matrix_tf' && is_array($item['options'] ?? null) ? array_values($item['options']) : []);
                     $matrixCorrect = is_array($item['correct_answer'] ?? null) ? $item['correct_answer'] : [];
+                    $correctScalar = is_array($item['correct_answer'] ?? null)
+                        ? implode(',', $item['correct_answer'])
+                        : (string) ($item['correct_answer'] ?? ($qType === 'tf' ? 'Benar' : 'A'));
                 @endphp
                 <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
                     <div class="flex items-center space-x-3">
@@ -79,7 +85,7 @@
                         </span>
                         <div class="flex items-center space-x-2">
                             <label class="text-xs font-bold text-slate-600">Tipe Soal:</label>
-                            <select name="questions[{{ $i }}][type]" class="q-type px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:ring-2 focus:ring-[#FFBE2A] focus:outline-none">
+                            <select name="questions[{{ $i }}][type]" onchange="handleQuestionTypeChange({{ $i }}, this.value)" class="q-type px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:ring-2 focus:ring-[#FFBE2A] focus:outline-none">
                                 <option value="pg" {{ $qType === 'pg' ? 'selected' : '' }}>Pilihan Ganda (PG)</option>
                                 <option value="mcma" {{ $qType === 'mcma' ? 'selected' : '' }}>MCMA (Multi-Choice)</option>
                                 <option value="tf" {{ $qType === 'tf' ? 'selected' : '' }}>Benar / Salah (TF)</option>
@@ -88,14 +94,15 @@
                         </div>
                     </div>
 
-                    @if($qType !== 'matrix_tf')
-                        <div class="flex items-center space-x-2">
-                            <label class="text-xs font-bold text-emerald-800">Kunci Jawaban:</label>
-                            <input type="text" name="questions[{{ $i }}][correct_answer]" value="{{ is_array($item['correct_answer']) ? implode(',', $item['correct_answer']) : $item['correct_answer'] }}" class="q-correct w-28 px-3 py-1.5 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-xs font-black text-center text-emerald-900 focus:outline-none">
-                        </div>
-                    @else
-                        <span class="px-3 py-1 rounded-xl bg-amber-100 text-amber-900 text-[11px] font-bold">Kunci Pernyataan di Bawah</span>
-                    @endif
+                    <div id="key-text-wrap-{{ $i }}" class="{{ in_array($qType, ['pg', 'mcma'], true) ? '' : 'hidden' }} flex items-center space-x-2">
+                        <label class="text-xs font-bold text-emerald-800">Kunci Jawaban:</label>
+                        <input type="text" id="input-correct-{{ $i }}" name="questions[{{ $i }}][correct_answer]" value="{{ $correctScalar }}" placeholder="{{ $qType === 'mcma' ? 'A,C' : 'A' }}" class="q-correct w-28 px-3 py-1.5 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-xs font-black text-center text-emerald-900 focus:outline-none">
+                        <span id="mcma-key-hint-{{ $i }}" class="{{ $qType === 'mcma' ? '' : 'hidden' }} text-[10px] text-purple-700 font-bold bg-purple-50 px-2 py-1 rounded-lg">Pisah koma (A,C)</span>
+                    </div>
+
+                    <span id="key-matrix-badge-{{ $i }}" class="{{ $qType === 'matrix_tf' ? '' : 'hidden' }} px-3 py-1 rounded-xl bg-amber-100 text-amber-900 text-[11px] font-bold">Kunci Pernyataan di Bawah</span>
+
+                    <span id="key-tf-badge-{{ $i }}" class="{{ $qType === 'tf' ? '' : 'hidden' }} px-3 py-1 rounded-xl bg-blue-100 text-blue-900 text-[11px] font-bold">Soal Benar / Salah Tunggal</span>
                 </div>
 
                 <!-- Text Question -->
@@ -168,71 +175,93 @@
                     </div>
                 </div>
 
-                <!-- Options / Matrix TF Statements -->
-                @if($qType === 'matrix_tf')
-                    <div class="space-y-2">
+                <!-- Options / Single TF / Matrix TF Statements -->
+                <div id="section-matrix-{{ $i }}" class="{{ $qType === 'matrix_tf' ? '' : 'hidden' }} space-y-2">
+                    <div class="flex items-center justify-between">
                         <label class="block text-xs font-bold text-slate-600">Daftar Pernyataan & Kunci (Tabel Benar / Salah):</label>
+                        <button type="button" onclick="addPreviewMatrixRow({{ $i }})" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-extrabold transition">
+                            <i class="fa-solid fa-plus mr-1"></i> Tambah Pernyataan
+                        </button>
+                    </div>
+                    <div id="matrix-rows-{{ $i }}" class="space-y-2">
                         @foreach($matrixStmts as $mIdx => $stmt)
                             @php $mKey = $matrixCorrect[(string)$mIdx] ?? ($matrixCorrect[$mIdx] ?? 'Benar'); @endphp
-                            <div class="flex items-center gap-2">
-                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">{{ $mIdx + 1 }}</span>
-                                <input type="text" name="questions[{{ $i }}][matrix_statements][{{ $mIdx }}]" value="{{ $stmt }}" oninput="refreshMathPreview({{ $i }})" class="q-matrix-stmt flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
-                                <select name="questions[{{ $i }}][correct_matrix][{{ $mIdx }}]" onchange="refreshMathPreview({{ $i }})" class="q-matrix-key px-2.5 py-2 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-xs font-bold text-emerald-900">
+                            <div class="matrix-row-item flex items-center gap-2">
+                                <span class="matrix-num w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">{{ $mIdx + 1 }}</span>
+                                <input type="text" name="questions[{{ $i }}][matrix_statements][]" value="{{ $stmt }}" oninput="refreshMathPreview({{ $i }})" class="q-matrix-stmt flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                                <select name="questions[{{ $i }}][correct_matrix][]" onchange="refreshMathPreview({{ $i }})" class="q-matrix-key px-2.5 py-2 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-xs font-bold text-emerald-900">
                                     <option value="Benar" {{ strcasecmp($mKey, 'Benar') === 0 ? 'selected' : '' }}>Benar</option>
                                     <option value="Salah" {{ strcasecmp($mKey, 'Salah') === 0 ? 'selected' : '' }}>Salah</option>
                                 </select>
+                                <button type="button" onclick="removePreviewMatrixRow({{ $i }}, this)" class="text-slate-400 hover:text-rose-600 text-xs px-1.5 py-1" title="Hapus baris"><i class="fa-solid fa-xmark"></i></button>
                             </div>
                         @endforeach
-                        <div class="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2 text-xs text-slate-700 space-y-1">
-                            <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 block"><i class="fa-solid fa-eye mr-1"></i> Pratinjau Pernyataan Siswa:</span>
-                            <div id="preview-matrix-{{ $i }}" class="space-y-1 math-live-preview">
-                                @foreach($matrixStmts as $mIdx => $stmt)
-                                    @php $mKey = $matrixCorrect[(string)$mIdx] ?? ($matrixCorrect[$mIdx] ?? 'Benar'); @endphp
-                                    <div class="flex items-center justify-between gap-2">
-                                        <span><b>{{ $mIdx + 1 }}.</b> {!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($stmt, false) !!}</span>
-                                        <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">{{ ucfirst(strtolower($mKey)) }}</span>
-                                    </div>
-                                @endforeach
-                            </div>
+                    </div>
+                    <div class="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2 text-xs text-slate-700 space-y-1">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 block"><i class="fa-solid fa-eye mr-1"></i> Pratinjau Pernyataan Siswa:</span>
+                        <div id="preview-matrix-{{ $i }}" class="space-y-1 math-live-preview">
+                            @foreach($matrixStmts as $mIdx => $stmt)
+                                @php $mKey = $matrixCorrect[(string)$mIdx] ?? ($matrixCorrect[$mIdx] ?? 'Benar'); @endphp
+                                <div class="flex items-center justify-between gap-2">
+                                    <span><b>{{ $mIdx + 1 }}.</b> {!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($stmt, false) !!}</span>
+                                    <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">{{ ucfirst(strtolower($mKey)) }}</span>
+                                </div>
+                            @endforeach
                         </div>
                     </div>
-                @else
+                </div>
+
+                <div id="section-tf-{{ $i }}" class="{{ $qType === 'tf' ? '' : 'hidden' }} bg-amber-50/70 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                        <label class="block text-xs font-bold text-slate-600 mb-1.5">Pilihan Jawaban (Opsi A - E):</label>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            <div class="flex items-center space-x-2">
-                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">A</span>
-                                <input type="text" name="questions[{{ $i }}][option_a]" value="{{ $item['options']['A'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi A" class="q-opt-a w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
-                            </div>
-                            <div class="flex items-center space-x-2">
-                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">B</span>
-                                <input type="text" name="questions[{{ $i }}][option_b]" value="{{ $item['options']['B'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi B" class="q-opt-b w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
-                            </div>
-                            <div class="flex items-center space-x-2">
-                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">C</span>
-                                <input type="text" name="questions[{{ $i }}][option_c]" value="{{ $item['options']['C'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi C" class="q-opt-c w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
-                            </div>
-                            <div class="flex items-center space-x-2">
-                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">D</span>
-                                <input type="text" name="questions[{{ $i }}][option_d]" value="{{ $item['options']['D'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi D" class="q-opt-d w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
-                            </div>
-                            <div class="sm:col-span-2 flex items-center space-x-2">
-                                <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">E</span>
-                                <input type="text" name="questions[{{ $i }}][option_e]" value="{{ $item['options']['E'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi E" class="q-opt-e w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
-                            </div>
+                        <span class="text-xs font-extrabold text-amber-950 block">Pilihan Benar / Salah Tunggal</span>
+                        <span class="text-[11px] text-amber-800">Siswa akan memilih tombol <b>Benar</b> atau <b>Salah</b> untuk pernyataan soal ini.</span>
+                    </div>
+                    <div class="flex items-center space-x-2 shrink-0">
+                        <label class="text-xs font-bold text-emerald-900">Kunci:</label>
+                        <select id="tf-select-{{ $i }}" onchange="syncTfKey({{ $i }}, this.value)" class="px-3 py-1.5 rounded-xl border-2 border-emerald-400 bg-white text-xs font-black text-emerald-900">
+                            <option value="Benar" {{ strcasecmp($correctScalar, 'Salah') !== 0 ? 'selected' : '' }}>Benar (True)</option>
+                            <option value="Salah" {{ strcasecmp($correctScalar, 'Salah') === 0 ? 'selected' : '' }}>Salah (False)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div id="section-options-{{ $i }}" class="{{ in_array($qType, ['pg', 'mcma'], true) ? '' : 'hidden' }}">
+                    <label id="label-options-{{ $i }}" class="block text-xs font-bold text-slate-600 mb-1.5">
+                        {{ $qType === 'mcma' ? 'Pilihan Jawaban Kompleks / Kotak Centang (Opsi A - E):' : 'Pilihan Jawaban (Opsi A - E):' }}
+                    </label>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div class="flex items-center space-x-2">
+                            <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">A</span>
+                            <input type="text" name="questions[{{ $i }}][option_a]" value="{{ $item['options']['A'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi A" class="q-opt-a w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
                         </div>
-                        <div class="mt-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs text-slate-700">
-                            <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 block mb-1"><i class="fa-solid fa-eye mr-1"></i> Pratinjau Opsi Siswa:</span>
-                            <div id="preview-opts-{{ $i }}" class="flex flex-wrap items-center gap-x-5 gap-y-2 leading-loose math-live-preview">
-                                @foreach(['A','B','C','D','E'] as $ok)
-                                    @if(!empty($item['options'][$ok]))
-                                        <span><b>{{ $ok }}.</b> {!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($item['options'][$ok], false) !!}</span>
-                                    @endif
-                                @endforeach
-                            </div>
+                        <div class="flex items-center space-x-2">
+                            <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">B</span>
+                            <input type="text" name="questions[{{ $i }}][option_b]" value="{{ $item['options']['B'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi B" class="q-opt-b w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">C</span>
+                            <input type="text" name="questions[{{ $i }}][option_c]" value="{{ $item['options']['C'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi C" class="q-opt-c w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">D</span>
+                            <input type="text" name="questions[{{ $i }}][option_d]" value="{{ $item['options']['D'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi D" class="q-opt-d w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+                        </div>
+                        <div class="sm:col-span-2 flex items-center space-x-2">
+                            <span class="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">E</span>
+                            <input type="text" name="questions[{{ $i }}][option_e]" value="{{ $item['options']['E'] ?? '' }}" oninput="refreshMathPreview({{ $i }})" placeholder="Opsi E" class="q-opt-e w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
                         </div>
                     </div>
-                @endif
+                    <div class="mt-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs text-slate-700">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 block mb-1"><i class="fa-solid fa-eye mr-1"></i> Pratinjau Opsi Siswa:</span>
+                        <div id="preview-opts-{{ $i }}" class="flex flex-wrap items-center gap-x-5 gap-y-2 leading-loose math-live-preview">
+                            @foreach(['A','B','C','D','E'] as $ok)
+                                @if(!empty($item['options'][$ok]))
+                                    <span><b>{{ $ok }}.</b> {!! \App\Services\PdfQuestionExtractor::renderSafeMathHtml($item['options'][$ok], false) !!}</span>
+                                @endif
+                            @endforeach
+                        </div>
+                    </div>
+                </div>
 
                 <!-- Explanation -->
                 <div class="space-y-2">
@@ -366,6 +395,108 @@
         }
     }
 
+    function syncTfKey(index, val) {
+        const inp = document.getElementById('input-correct-' + index);
+        if (inp) inp.value = (val === 'Salah') ? 'Salah' : 'Benar';
+    }
+
+    function addPreviewMatrixRow(index, initialText = '', initialKey = 'Benar') {
+        const container = document.getElementById('matrix-rows-' + index);
+        if (!container) return;
+        const count = container.querySelectorAll('.matrix-row-item').length + 1;
+        const rowDiv = document.createElement('div');
+        rowDiv.className = 'matrix-row-item flex items-center gap-2';
+        rowDiv.innerHTML = `
+            <span class="matrix-num w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">${count}</span>
+            <input type="text" name="questions[${index}][matrix_statements][]" value="${escPreview(initialText)}" oninput="refreshMathPreview(${index})" placeholder="Tuliskan pernyataan..." class="q-matrix-stmt flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium focus:ring-2 focus:ring-[#FFBE2A]">
+            <select name="questions[${index}][correct_matrix][]" onchange="refreshMathPreview(${index})" class="q-matrix-key px-2.5 py-2 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-xs font-bold text-emerald-900">
+                <option value="Benar" ${initialKey === 'Salah' ? '' : 'selected'}>Benar</option>
+                <option value="Salah" ${initialKey === 'Salah' ? 'selected' : ''}>Salah</option>
+            </select>
+            <button type="button" onclick="removePreviewMatrixRow(${index}, this)" class="text-slate-400 hover:text-rose-600 text-xs px-1.5 py-1" title="Hapus baris"><i class="fa-solid fa-xmark"></i></button>
+        `;
+        container.appendChild(rowDiv);
+        refreshMathPreview(index);
+    }
+
+    function removePreviewMatrixRow(index, btn) {
+        const container = document.getElementById('matrix-rows-' + index);
+        if (!container) return;
+        if (container.querySelectorAll('.matrix-row-item').length <= 1) return;
+        btn.closest('.matrix-row-item')?.remove();
+        container.querySelectorAll('.matrix-num').forEach((el, idx) => { el.innerText = idx + 1; });
+        refreshMathPreview(index);
+    }
+
+    function handleQuestionTypeChange(index, newType) {
+        const row = document.querySelector(`.question-row[data-index="${index}"]`);
+        if (!row) return;
+
+        const secMatrix = document.getElementById('section-matrix-' + index);
+        const secTf = document.getElementById('section-tf-' + index);
+        const secOpts = document.getElementById('section-options-' + index);
+        const keyTextWrap = document.getElementById('key-text-wrap-' + index);
+        const keyMatrixBadge = document.getElementById('key-matrix-badge-' + index);
+        const keyTfBadge = document.getElementById('key-tf-badge-' + index);
+        const mcmaHint = document.getElementById('mcma-key-hint-' + index);
+        const optLabel = document.getElementById('label-options-' + index);
+        const correctInp = document.getElementById('input-correct-' + index);
+        const tfSel = document.getElementById('tf-select-' + index);
+
+        secMatrix?.classList.toggle('hidden', newType !== 'matrix_tf');
+        secTf?.classList.toggle('hidden', newType !== 'tf');
+        secOpts?.classList.toggle('hidden', newType !== 'pg' && newType !== 'mcma');
+        keyTextWrap?.classList.toggle('hidden', newType !== 'pg' && newType !== 'mcma');
+        keyMatrixBadge?.classList.toggle('hidden', newType !== 'matrix_tf');
+        keyTfBadge?.classList.toggle('hidden', newType !== 'tf');
+        mcmaHint?.classList.toggle('hidden', newType !== 'mcma');
+
+        if (optLabel) {
+            optLabel.innerText = (newType === 'mcma')
+                ? 'Pilihan Jawaban Kompleks / Kotak Centang (Opsi A - E):'
+                : 'Pilihan Jawaban (Opsi A - E):';
+        }
+
+        if (newType === 'matrix_tf') {
+            const container = document.getElementById('matrix-rows-' + index);
+            const existingStmts = Array.from(row.querySelectorAll('.q-matrix-stmt')).filter(el => el.value.trim() !== '');
+            if (container && existingStmts.length === 0) {
+                container.innerHTML = '';
+                ['.q-opt-a', '.q-opt-b', '.q-opt-c', '.q-opt-d', '.q-opt-e'].forEach(sel => {
+                    const v = row.querySelector(sel)?.value?.trim();
+                    if (v) addPreviewMatrixRow(index, v, 'Benar');
+                });
+                if (container.querySelectorAll('.matrix-row-item').length === 0) {
+                    addPreviewMatrixRow(index, '', 'Benar');
+                    addPreviewMatrixRow(index, '', 'Salah');
+                }
+            }
+        } else if (newType === 'tf') {
+            if (correctInp && tfSel) {
+                const isSalah = /salah|false/i.test(correctInp.value);
+                tfSel.value = isSalah ? 'Salah' : 'Benar';
+                correctInp.value = tfSel.value;
+            }
+        } else {
+            const optSels = ['.q-opt-a', '.q-opt-b', '.q-opt-c', '.q-opt-d', '.q-opt-e'];
+            const hasAnyOpt = optSels.some(sel => (row.querySelector(sel)?.value || '').trim() !== '');
+            if (!hasAnyOpt) {
+                const stmts = Array.from(row.querySelectorAll('.q-matrix-stmt')).map(el => el.value.trim()).filter(Boolean);
+                stmts.slice(0, 5).forEach((st, sIdx) => {
+                    const inp = row.querySelector(optSels[sIdx]);
+                    if (inp) inp.value = st;
+                });
+            }
+            if (correctInp) {
+                correctInp.placeholder = (newType === 'mcma') ? 'A,C' : 'A';
+                if (/^(Benar|Salah)$/i.test(correctInp.value.trim()) || correctInp.value.trim() === '') {
+                    correctInp.value = (newType === 'mcma') ? 'A,B' : 'A';
+                }
+            }
+        }
+        refreshMathPreview(index);
+    }
+
     // 2. AI Smart Refiner
     async function runAiRefinement() {
         const btn = document.getElementById('btn-ai-refine');
@@ -385,6 +516,7 @@
             const explanation = row.querySelector('.q-explanation')?.value || '';
             const correct = row.querySelector('.q-correct')?.value || '';
             const type = row.querySelector('.q-type')?.value || 'pg';
+            const statements = Array.from(row.querySelectorAll('.q-matrix-stmt')).map(el => el.value).filter(v => v.trim() !== '');
 
             questionsPayload.push({
                 index: i,
@@ -392,6 +524,7 @@
                 text: text,
                 explanation: explanation,
                 correct_answer: correct,
+                statements: statements,
                 options: {
                     A: row.querySelector('.q-opt-a')?.value || '',
                     B: row.querySelector('.q-opt-b')?.value || '',
@@ -420,7 +553,13 @@
                     if (row) {
                         if (row.querySelector('.q-text')) row.querySelector('.q-text').value = q.text;
                         if (row.querySelector('.q-explanation')) row.querySelector('.q-explanation').value = q.explanation;
-                        if (q.options) {
+                        if (Array.isArray(q.statements) && q.statements.length > 0) {
+                            const stmtInputs = row.querySelectorAll('.q-matrix-stmt');
+                            q.statements.forEach((st, sIdx) => {
+                                if (stmtInputs[sIdx]) stmtInputs[sIdx].value = st;
+                            });
+                        }
+                        if (q.options && !Array.isArray(q.options)) {
                             if (q.options.A !== undefined && row.querySelector('.q-opt-a')) row.querySelector('.q-opt-a').value = q.options.A;
                             if (q.options.B !== undefined && row.querySelector('.q-opt-b')) row.querySelector('.q-opt-b').value = q.options.B;
                             if (q.options.C !== undefined && row.querySelector('.q-opt-c')) row.querySelector('.q-opt-c').value = q.options.C;

@@ -505,6 +505,7 @@ class PdfQuestionExtractor
                         'number' => $num,
                         'text' => $restText,
                         'options' => [],
+                        'statements' => [],
                         'correct_answer' => 'A',
                         'explanation' => '',
                         'type' => 'pg',
@@ -535,7 +536,8 @@ class PdfQuestionExtractor
                 $currentSection = 'option_' . $letter;
                 continue;
             }
-            if (preg_match('/^(?:☐|□|▢|\x{F0A0}|\x{2610}|\x{25A1})\s+(.+)$/u', $trimmed, $chkMatch)) {
+            if (preg_match('/^(?:☐|□|▢|\x{F0A0}|\x{F0FE}|\x{2610}|\x{25A1})\s+(.+)$/u', $trimmed, $chkMatch)) {
+                $currentQ['type'] = 'mcma';
                 $nextIdx = count($currentQ['options']);
                 if ($nextIdx < 5) {
                     $letter = chr(65 + $nextIdx);
@@ -545,9 +547,20 @@ class PdfQuestionExtractor
                 }
             }
 
-            // 3. Detect True/False question
-            if (preg_match('/^(?:Pernyataan|Klaim|Benar\/Salah):/i', $trimmed)) {
-                $currentQ['type'] = 'tf';
+            // Detect Matrix Benar/Salah header row ("Pernyataan Benar Salah", "Pernyataan | Benar | Salah", etc.)
+            if (preg_match('/^Pernyataan\s*(?:\|\s*)?(?:Benar\s*(?:\|\s*)?Salah|Ya\s*(?:\|\s*)?Tidak|Sesuai\s*(?:\|\s*)?Tidak\s+Sesuai|B\s*(?:\|\s*)?S)\s*$/iu', $trimmed)) {
+                $currentQ['type'] = 'matrix_tf';
+                $currentSection = 'matrix_statements';
+                continue;
+            }
+
+            // 3. Detect True/False or MCMA cues
+            if ($currentQ['type'] === 'pg' && preg_match('/(?:jawaban\s+benar\s+lebih\s+dari\s+satu|pilih(?:lah)?\s+lebih\s+dari\s+satu|lebih\s+dari\s+satu\s+jawaban|beri\s+tanda\s+centang|pilihan\s+ganda\s+kompleks)/i', $trimmed)) {
+                $currentQ['type'] = 'mcma';
+            } elseif (preg_match('/^(?:Pernyataan|Klaim|Benar\/Salah):/i', $trimmed)) {
+                if ($currentQ['type'] !== 'matrix_tf') {
+                    $currentQ['type'] = 'tf';
+                }
             }
 
             // 4. Detect Kunci Jawaban: "Jawaban: B. (2, -4)", "Jawaban: A(4, -6)", "Kunci: B", "Jawab: C"
@@ -560,8 +573,17 @@ class PdfQuestionExtractor
                     } else {
                         $currentQ['correct_answer'] = strtoupper($letterMatch[1]);
                     }
+                } elseif (preg_match('/^(Benar|Salah)(?:\s*,\s*(?:Benar|Salah))+$/i', $rawK)) {
+                    $currentQ['type'] = 'matrix_tf';
+                    $parts = preg_split('/\s*,\s*/', $rawK) ?: [];
+                    $currentQ['correct_answer'] = [];
+                    foreach ($parts as $pIdx => $pVal) {
+                        $currentQ['correct_answer'][(string) $pIdx] = ucfirst(strtolower(trim($pVal)));
+                    }
                 } elseif (preg_match('/^(Benar|Salah)/i', $rawK, $tfMatch)) {
-                    $currentQ['type'] = 'tf';
+                    if ($currentQ['type'] !== 'matrix_tf') {
+                        $currentQ['type'] = 'tf';
+                    }
                     $currentQ['correct_answer'] = ucfirst(strtolower($tfMatch[1]));
                 } elseif (stripos($rawK, ',') !== false) {
                     $currentQ['type'] = 'mcma';
@@ -580,9 +602,21 @@ class PdfQuestionExtractor
                 continue;
             }
 
-            // 6. Append multi-line content
-            if ($currentSection === 'text') {
+            // 6. Append multi-line content or collect matrix_tf statements
+            if ($currentSection === 'matrix_statements') {
+                // Skip pure column header noise like "Benar Salah" alone
+                if (!preg_match('/^(?:Benar\s*(?:\|\s*)?Salah|Ya\s*(?:\|\s*)?Tidak|Sesuai\s*(?:\|\s*)?Tidak\s+Sesuai|B\s*(?:\|\s*)?S)$/i', $trimmed)) {
+                    $cleanStmt = preg_replace('/\s*\|\s*(?:Benar|Salah|Ya|Tidak|B|S|\x{2713}|\x{2714}|✓)?\s*(?:\|\s*(?:Benar|Salah|Ya|Tidak|B|S|\x{2713}|\x{2714}|✓)?)?$/iu', '', $trimmed);
+                    $cleanStmt = trim((string) $cleanStmt);
+                    if ($cleanStmt !== '') {
+                        $currentQ['statements'][] = $cleanStmt;
+                    }
+                }
+            } elseif ($currentSection === 'text') {
                 $currentQ['text'] .= ' ' . $trimmed;
+                if ($currentQ['type'] === 'pg' && preg_match('/(?:jawaban\s+benar\s+lebih\s+dari\s+satu|pilih(?:lah)?\s+lebih\s+dari\s+satu|lebih\s+dari\s+satu\s+jawaban|beri\s+tanda\s+centang|pilihan\s+ganda\s+kompleks)/i', $currentQ['text'])) {
+                    $currentQ['type'] = 'mcma';
+                }
             } elseif (str_starts_with($currentSection, 'option_')) {
                 $let = substr($currentSection, 7);
                 $currentQ['options'][$let] .= ' ' . $trimmed;
@@ -600,7 +634,11 @@ class PdfQuestionExtractor
             foreach ($questions as &$q) {
                 $qNum = $q['number'] ?? null;
                 if ($qNum !== null && isset($trailingKeys[$qNum])) {
-                    $q['correct_answer'] = $trailingKeys[$qNum]['answer'];
+                    $ans = $trailingKeys[$qNum]['answer'];
+                    if (is_array($ans) && count($ans) > 1 && ($q['type'] ?? 'pg') === 'pg') {
+                        $q['type'] = 'mcma';
+                    }
+                    $q['correct_answer'] = $ans;
                     if (!empty($trailingKeys[$qNum]['explanation']) && $q['explanation'] === 'Pembahasan hasil ekstraksi berkas PDF.') {
                         $q['explanation'] = $trailingKeys[$qNum]['explanation'];
                     }
@@ -617,15 +655,38 @@ class PdfQuestionExtractor
      */
     protected static function finalizeQuestion(array $q, string $packageId): array
     {
+        $statements = array_values(array_filter(array_map('trim', (array) ($q['statements'] ?? [])), fn($s) => $s !== ''));
         $hasOptions = !empty($q['options']);
-        $type = $q['type'] ?? ($hasOptions ? 'pg' : 'tf');
+        $type = $q['type'] ?? (!empty($statements) ? 'matrix_tf' : ($hasOptions ? 'pg' : 'tf'));
+
+        if ($type === 'pg' && preg_match('/(?:jawaban\s+benar\s+lebih\s+dari\s+satu|pilih(?:lah)?\s+lebih\s+dari\s+satu|lebih\s+dari\s+satu\s+jawaban|beri\s+tanda\s+centang|pilihan\s+ganda\s+kompleks)/i', (string) ($q['text'] ?? ''))) {
+            $type = 'mcma';
+        }
+
+        if ($type === 'matrix_tf') {
+            if (empty($statements)) {
+                $type = 'tf';
+            } else {
+                $options = $statements;
+                $rawKey = $q['correct_answer'] ?? [];
+                $normKey = [];
+                foreach ($statements as $sIdx => $st) {
+                    $v = is_array($rawKey) ? ($rawKey[(string) $sIdx] ?? ($rawKey[$sIdx] ?? 'Benar')) : 'Benar';
+                    $normKey[(string) $sIdx] = (strcasecmp((string) $v, 'Salah') === 0) ? 'Salah' : 'Benar';
+                }
+                $key = $normKey;
+            }
+        }
 
         if ($type === 'tf') {
             $options = ['Benar' => 'Benar (True)', 'Salah' => 'Salah (False)'];
-            $key = $q['correct_answer'] ?: 'Benar';
-        } else {
+            $key = (is_string($q['correct_answer'] ?? null) && strcasecmp(trim($q['correct_answer']), 'Salah') === 0) ? 'Salah' : 'Benar';
+        } elseif ($type !== 'matrix_tf') {
             $options = $q['options'];
-            $key = $q['correct_answer'] ?: 'A';
+            $key = $q['correct_answer'] ?: ($type === 'mcma' ? ['A'] : 'A');
+            if ($type === 'mcma' && is_string($key)) {
+                $key = array_values(array_filter(array_map('trim', explode(',', strtoupper($key)))));
+            }
         }
 
         $exp = trim($q['explanation']);
@@ -633,7 +694,7 @@ class PdfQuestionExtractor
             $exp = 'Pembahasan hasil ekstraksi berkas PDF.';
         }
 
-        return [
+        $out = [
             'number' => $q['number'],
             'type' => $type,
             'text' => trim($q['text']),
@@ -642,6 +703,10 @@ class PdfQuestionExtractor
             'correct_answer' => $key,
             'explanation' => $exp,
         ];
+        if (!empty($statements) && $type === 'matrix_tf') {
+            $out['statements'] = $statements;
+        }
+        return $out;
     }
 
     /**
@@ -731,8 +796,9 @@ class PdfQuestionExtractor
         $options = $q['options'] ?? [];
         foreach ($options as $k => $opt) {
             $opt = self::cleanInlineLatex(self::normalizeMathUnicode((string) $opt));
-            $opt = preg_replace('/^[A-Ea-e][\.\)]\s*/', '', $opt);
-            $options[$k] = trim($opt);
+            $opt = preg_replace('/^(?:☐|□|▢|\x{F0A0}|\x{F0FE}|\x{2610}|\x{25A1})+\s*/u', '', $opt);
+            $opt = preg_replace('/^[A-Ea-e][\.\)]\s*/', '', (string) $opt);
+            $options[$k] = trim((string) $opt);
         }
 
         // 2b. Clean matrix_tf statements if present

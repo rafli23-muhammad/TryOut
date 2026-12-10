@@ -60,7 +60,12 @@ class AiQuestionService
             . "Tugas WAJIB:\n"
             . "1. Baca seluruh halaman dokumen (Halaman 1, 2, 3, dst) secara lengkap. Jika tata letak 2 kolom, baca KOLOM KIRI dari atas ke bawah terlebih dahulu, lalu KOLOM KANAN dari atas ke bawah pada setiap halaman.\n"
             . "2. JANGAN lewatkan SATU NOMOR SOAL pun! Periksa urutan nomor 1, 2, 3, ... hingga nomor terakhir di halaman terakhir. Jika sebuah soal terpotong antar-kolom atau antar-halaman, gabungkan menjadi satu soal utuh.\n"
-            . "3. Ekstrak SEMUA jenis soal tanpa terkecuali: pilihan ganda biasa, kotak centang (☐), maupun soal berbentuk tabel pernyataan Benar/Salah majemuk (`matrix_tf`). Jika soal memiliki tabel data (mis. Toko A/B/C/D), sertakan isi tabel secara rapi pada `text`.\n"
+            . "3. Ekstrak SEMUA jenis soal tanpa terkecuali:\n"
+            . "   - 'pg': Pilihan Ganda 1 jawaban benar (opsi A–E, termasuk soal pernyataan bernomor (1),(2),(3)/(I),(II),(III) selama opsinya berupa A–E dan hanya 1 jawaban benar).\n"
+            . "   - 'mcma': Pilihan Ganda Kompleks >1 jawaban benar — ciri: kotak centang (☐/□) atau instruksi \"jawaban benar lebih dari satu\" / \"pilih semua jawaban yang benar\" / \"beri tanda centang\". Tetap petakan tiap pilihan berurutan ke key \"A\",\"B\",\"C\",\"D\",\"E\" pada `options` (tanpa menulis simbol ☐), dan isi `correct_answer` array misal [\"A\",\"C\"].\n"
+            . "   - 'matrix_tf': Tabel pernyataan Majemuk berisi 2 atau lebih pernyataan yang masing-masing dinilai Benar/Salah, B/S, Ya/Tidak, Sesuai/Tidak Sesuai, Setuju/Tidak Setuju, atau Tepat/Tidak Tepat (TANPA opsi A–E). Isi array `statements` dengan tiap kalimat pernyataan, dan `correct_answer` object {\"0\":\"Benar\",\"1\":\"Salah\",...} (Ya/Sesuai/Setuju/Tepat = \"Benar\"; Tidak/Tidak Sesuai/Tidak Setuju/Tidak Tepat = \"Salah\").\n"
+            . "   - 'tf': Benar/Salah TUNGGAL (HANYA jika tepat 1 pernyataan saja yang dijawab Benar atau Salah; jangan pakai 'tf' untuk tabel banyak pernyataan).\n"
+            . "   - Jika soal memiliki tabel data (mis. Toko A/B/C/D), sertakan isi tabel secara rapi pada `text`.\n"
             . "4. Jika dokumen memuat kunci jawaban atau pembahasan terpisah, cocokkan kembali ke nomor soal masing-masing.\n"
             . "5. Penulisan simbol matematika & rumus:\n"
             . "   - Untuk himpunan, pertidaksamaan, dan simbol sederhana, GUNAKAN simbol Unicode bersih TANPA kode LaTeX mentah (contoh: `P = {x | 2 ≤ x < 8, x ∈ bilangan prima}`, opsi `{2, 5, 7}`, `∠BCD = 110°`, `sin β = 3/4` — JANGAN tulis `\\{`, `\\}`, `\\mid`, `\\le`, `\\in`, atau `\\text{...}`).\n"
@@ -73,16 +78,85 @@ class AiQuestionService
             . "Aturan field:\n"
             . "- last_question_number: angka nomor soal TERAKHIR yang terlihat pada dokumen/bagian ini.\n"
             . "- question_numbers_found: daftar array angka semua nomor soal yang terlihat pada dokumen/bagian ini sebelum mengekstrak `questions`.\n"
-            . "- type:\n"
-            . "  * 'pg': Pilihan Ganda 1 jawaban.\n"
-            . "  * 'mcma': Pilihan Ganda Kompleks >1 jawaban (correct_answer berupa array ['A','C']).\n"
-            . "  * 'tf': Benar/Salah 1 pernyataan (options {'Benar':'Benar (True)','Salah':'Salah (False)'}, correct_answer 'Benar' atau 'Salah').\n"
-            . "  * 'matrix_tf': Tabel Benar/Salah Majemuk dengan beberapa pernyataan (isi array `statements` dengan tiap baris pernyataan, dan `correct_answer` berupa object {'0':'Benar','1':'Salah',...}).\n"
+            . "- type: WAJIB pilih persis satu dari: 'pg', 'mcma', 'tf', 'matrix_tf'.\n"
+            . "  * 'pg': Pilihan Ganda 1 jawaban benar (`correct_answer`: 'A'..'E').\n"
+            . "  * 'mcma': Pilihan Ganda Kompleks >1 jawaban benar / checkbox ☐ (`options`: {'A':'...','B':'...'}, `correct_answer`: ['A','C']).\n"
+            . "  * 'tf': Benar/Salah 1 pernyataan tunggal (`options`: {'Benar':'Benar (True)','Salah':'Salah (False)'}, `correct_answer`: 'Benar' atau 'Salah').\n"
+            . "  * 'matrix_tf': Tabel Benar/Salah Majemuk dengan >=2 pernyataan (`statements`: ['...','...'], `options`: [], `correct_answer`: {'0':'Benar','1':'Salah',...}).\n"
             . "- page: nomor halaman sumber (angka, mulai 1).\n"
             . "- has_diagram: true HANYA jika soal tersebut benar-benar disertai gambar/diagram/foto ilustrasi pada halaman (JANGAN set true untuk soal teks biasa atau sekadar tabel angka/teks).\n"
             . "- image_index: jika daftar [Kandidat Gambar image_index=X] dilampirkan atau ada penanda `[Gambar image_index=X]` di naskah Word, isi dengan angka integer ID gambar yang benar-benar cocok dengan soal tersebut; abaikan logo/watermark; isi null bila soal tidak memiliki gambar. JANGAN menyertakan teks `[Gambar image_index=...]` ke dalam `text`.\n"
             . "- Jangan sertakan awalan '1. ' pada text atau 'A. ' pada isi opsi.\n"
             . "- Pastikan seluruh soal terekstrak urut dari nomor 1 hingga nomor terakhir.";
+    }
+
+    protected static function normalizeQuestionTypeAlias(string $rawType): string
+    {
+        $t = strtolower(trim($rawType));
+        $t = preg_replace('/[\s\-]+/', '_', $t) ?? $t;
+        if (in_array($t, ['mcma', 'pgk', 'pg_kompleks', 'pilihan_ganda_kompleks', 'multi', 'multi_choice', 'multiple_answer', 'multiple_answers', 'complex', 'complex_pg', 'checkbox'], true)) {
+            return 'mcma';
+        }
+        if (in_array($t, ['matrix_tf', 'matrix', 'tabel_benar_salah', 'benar_salah_majemuk', 'bs_majemuk', 'table_tf', 'tf_matrix', 'benar_salah_tabel'], true)) {
+            return 'matrix_tf';
+        }
+        if (in_array($t, ['tf', 'benar_salah', 'benar/salah', 'true_false', 'bs'], true)) {
+            return 'tf';
+        }
+        return 'pg';
+    }
+
+    protected static function normalizeBinaryTfValue(mixed $val, string $default = 'Benar'): string
+    {
+        $v = strtolower(trim((string) $val));
+        if ($v === '') {
+            return $default;
+        }
+        if (in_array($v, ['salah', 's', 'false', 'f', 'tidak', 'tidak sesuai', 'tidak tepat', 'tidak setuju', 'tdk', '0', 'no'], true)
+            || str_contains($v, 'salah')
+            || str_starts_with($v, 'tidak')) {
+            return 'Salah';
+        }
+        if (in_array($v, ['benar', 'b', 'true', 't', 'ya', 'sesuai', 'tepat', 'setuju', '1', 'yes'], true)
+            || str_contains($v, 'benar')) {
+            return 'Benar';
+        }
+        return $default;
+    }
+
+    protected static function extractMcmaLetters(mixed $rawCorrect, array $validKeys = ['A', 'B', 'C', 'D', 'E']): array
+    {
+        $items = [];
+        if (is_array($rawCorrect)) {
+            foreach ($rawCorrect as $k => $v) {
+                if (is_string($k) && preg_match('/^[A-Ea-e]$/', $k) && ($v === true || $v === 1 || $v === '1' || strcasecmp((string) $v, 'Benar') === 0)) {
+                    $items[] = strtoupper($k);
+                } else {
+                    $items[] = (string) $v;
+                }
+            }
+        } else {
+            $str = trim((string) $rawCorrect);
+            // Compact letter string e.g. "AC" or "ABC"
+            if (preg_match('/^[A-Ea-e]{2,5}$/', $str)) {
+                $items = str_split(strtoupper($str));
+            } else {
+                $parts = preg_split('/\s*(?:,|;|&|\bdan\b|\batau\b)\s*/i', $str) ?: [];
+                $items = $parts;
+            }
+        }
+
+        $letters = [];
+        foreach ($items as $it) {
+            $trimmed = strtoupper(trim((string) $it));
+            if (preg_match('/^([A-E])(?:[\.\)\s]|$)/', $trimmed, $m)) {
+                $let = $m[1];
+                if ((empty($validKeys) || in_array($let, $validKeys, true)) && !in_array($let, $letters, true)) {
+                    $letters[] = $let;
+                }
+            }
+        }
+        return $letters;
     }
 
     /**
@@ -106,48 +180,149 @@ class AiQuestionService
                 }
                 $rawTextVal = 'Perhatikan gambar dan pernyataan berikut ini.';
             }
-            $type = strtolower(trim((string) ($rq['type'] ?? 'pg')));
-            if (!in_array($type, ['pg', 'mcma', 'tf', 'matrix_tf'], true)) {
-                $type = 'pg';
-            }
 
+            $type = self::normalizeQuestionTypeAlias((string) ($rq['type'] ?? 'pg'));
+
+            // Extract statements safely even if AI put them under 'tf' or passed statement objects
             $statements = [];
-            if ($type === 'matrix_tf') {
-                $rawStmts = is_array($rq['statements'] ?? null) ? $rq['statements'] : [];
-                if (empty($rawStmts) && is_array($rq['options'] ?? null)) {
-                    $rawStmts = array_values($rq['options']);
-                }
-                foreach ($rawStmts as $st) {
+            $extractedStmtAnswers = [];
+            $rawStmts = is_array($rq['statements'] ?? null) ? $rq['statements'] : [];
+            foreach ($rawStmts as $sIdx => $st) {
+                if (is_array($st)) {
+                    $stText = trim((string) ($st['statement'] ?? $st['pernyataan'] ?? $st['text'] ?? $st['label'] ?? ''));
+                    if ($stText !== '') {
+                        $statements[] = $stText;
+                        $ansCandidate = $st['answer'] ?? $st['correct_answer'] ?? $st['kunci'] ?? $st['key'] ?? null;
+                        if ($ansCandidate !== null) {
+                            $extractedStmtAnswers[count($statements) - 1] = $ansCandidate;
+                        }
+                    }
+                } else {
                     $cleanSt = trim((string) $st);
                     if ($cleanSt !== '') {
                         $statements[] = $cleanSt;
                     }
                 }
-                if (empty($statements)) {
-                    $type = 'tf';
+            }
+
+            // Detect checkbox glyphs or multi-select instructions & normalize options keys
+            $rawOptions = is_array($rq['options'] ?? null) ? $rq['options'] : [];
+            $hasCheckboxCue = (bool) preg_match('/(?:☐|□|▢|\x{F0A0}|\x{F0FE}|\x{2610}|\x{25A1}|jawaban\s+benar\s+lebih\s+dari\s+satu|pilih(?:lah)?\s+lebih\s+dari\s+satu|lebih\s+dari\s+satu\s+jawaban|beri\s+tanda\s+centang|pilihan\s+ganda\s+kompleks)/iu', $rawTextVal);
+
+            $cleanOptions = [];
+            $seqIdx = 0;
+            foreach ($rawOptions as $k => $v) {
+                if (is_array($v)) {
+                    $vStr = trim((string) ($v['text'] ?? $v['label'] ?? $v['value'] ?? ''));
+                } else {
+                    $vStr = trim((string) $v);
+                }
+                if (preg_match('/^(?:☐|□|▢|\x{F0A0}|\x{F0FE}|\x{2610}|\x{25A1})\s+/u', $vStr)) {
+                    $hasCheckboxCue = true;
+                    $vStr = trim((string) preg_replace('/^(?:☐|□|▢|\x{F0A0}|\x{F0FE}|\x{2610}|\x{25A1})+\s*/u', '', $vStr));
+                }
+                if ($vStr === '') {
+                    $seqIdx++;
+                    continue;
+                }
+                $keyStr = is_string($k) ? trim($k) : '';
+                if (preg_match('/^[A-Za-z]$/', $keyStr)) {
+                    $cleanOptions[strtoupper($keyStr)] = $vStr;
+                } elseif (strcasecmp($keyStr, 'Benar') === 0 || strcasecmp($keyStr, 'Salah') === 0) {
+                    $cleanOptions[ucfirst(strtolower($keyStr))] = $vStr;
+                } else {
+                    $letter = $seqIdx < 26 ? chr(65 + $seqIdx) : (string) $seqIdx;
+                    $cleanOptions[$letter] = $vStr;
+                }
+                $seqIdx++;
+            }
+
+            $rawCorrect = $rq['correct_answer'] ?? null;
+
+            // Detect Benar/Salah-only option pairs accidentally tagged as 'pg'
+            $optValsLower = array_map(fn($x) => strtolower(trim((string) $x)), array_values($cleanOptions));
+            $isPureTfPair = count($cleanOptions) === 2
+                && ((in_array('benar', $optValsLower, true) && in_array('salah', $optValsLower, true))
+                    || (in_array('benar (true)', $optValsLower, true) && in_array('salah (false)', $optValsLower, true))
+                    || (isset($cleanOptions['Benar']) && isset($cleanOptions['Salah'])));
+
+            // Check if correct_answer looks like a matrix of Benar/Salah entries
+            $looksLikeMatrixCorrect = false;
+            if (is_array($rawCorrect) && !empty($rawCorrect)) {
+                $tfHits = 0;
+                foreach ($rawCorrect as $cv) {
+                    $lowCv = strtolower(trim((string) $cv));
+                    if (in_array($lowCv, ['benar', 'salah', 'b', 's', 'ya', 'tidak', 'sesuai', 'tidak sesuai', 'tepat', 'tidak tepat', 'setuju', 'tidak setuju'], true)) {
+                        $tfHits++;
+                    }
+                }
+                if ($tfHits >= 2 && $tfHits === count($rawCorrect)) {
+                    $looksLikeMatrixCorrect = true;
                 }
             }
 
-            $options = is_array($rq['options'] ?? null) ? $rq['options'] : [];
+            // Promote to matrix_tf when >=2 statements exist or AI tagged matrix data as tf/pg
+            if (count($statements) >= 2 && ($type === 'tf' || $type === 'matrix_tf' || empty($cleanOptions) || $isPureTfPair)) {
+                $type = 'matrix_tf';
+            } elseif (($type === 'tf' || $type === 'matrix_tf') && empty($statements) && !$isPureTfPair && count($cleanOptions) >= 2 && ($type === 'matrix_tf' || $looksLikeMatrixCorrect)) {
+                $statements = array_values($cleanOptions);
+                $type = 'matrix_tf';
+            } elseif ($type === 'pg' && empty($statements) && $looksLikeMatrixCorrect && count($cleanOptions) >= 2 && !$isPureTfPair) {
+                $statements = array_values($cleanOptions);
+                $type = 'matrix_tf';
+            } elseif ($type === 'matrix_tf' && count($statements) === 1 && empty($cleanOptions)) {
+                // Single statement table -> keep as matrix_tf only if explicitly array answer, else tf
+                $type = is_array($rawCorrect) ? 'matrix_tf' : 'tf';
+            } elseif ($type === 'matrix_tf' && empty($statements)) {
+                $type = 'tf';
+            }
+
+            if ($type === 'pg' && $isPureTfPair && empty($statements)) {
+                $type = 'tf';
+            }
+
+            // Promote pg -> mcma when multiple answer letters exist or explicit checkbox/PGK cue is present
+            $validKeys = array_keys($cleanOptions);
+            $mcmaLetters = ($type === 'pg' || $type === 'mcma') ? self::extractMcmaLetters($rawCorrect, !empty($validKeys) ? $validKeys : ['A', 'B', 'C', 'D', 'E']) : [];
+            if ($type === 'pg' && (count($mcmaLetters) >= 2 || ($hasCheckboxCue && count($cleanOptions) >= 2))) {
+                $type = 'mcma';
+            }
+
             if ($type === 'tf') {
                 $options = ['Benar' => 'Benar (True)', 'Salah' => 'Salah (False)'];
+                $correct = self::normalizeBinaryTfValue($rawCorrect ?? ($extractedStmtAnswers[0] ?? 'Benar'), 'Benar');
             } elseif ($type === 'matrix_tf') {
                 $options = $statements;
-            }
-
-            $correct = $rq['correct_answer'] ?? ($type === 'tf' ? 'Benar' : 'A');
-            if ($type === 'mcma' && is_string($correct)) {
-                $correct = array_values(array_filter(array_map('trim', explode(',', strtoupper($correct)))));
-            } elseif ($type === 'pg' && is_array($correct)) {
-                $correct = strtoupper(trim((string) ($correct[0] ?? 'A')));
-            } elseif ($type === 'matrix_tf') {
                 $normMatrix = [];
-                $arrCorrect = is_array($correct) ? array_values($correct) : [];
+                $arrCorrect = [];
+                if (is_array($rawCorrect)) {
+                    $arrCorrect = array_values($rawCorrect);
+                } elseif (is_string($rawCorrect) && trim($rawCorrect) !== '') {
+                    $arrCorrect = preg_split('/\s*[,;]\s*/', trim($rawCorrect)) ?: [];
+                }
                 foreach ($statements as $sIdx => $st) {
-                    $val = $correct[(string) $sIdx] ?? ($arrCorrect[$sIdx] ?? 'Benar');
-                    $normMatrix[(string) $sIdx] = (strcasecmp((string) $val, 'Salah') === 0 || strtoupper(trim((string) $val)) === 'S') ? 'Salah' : 'Benar';
+                    $val = $extractedStmtAnswers[$sIdx]
+                        ?? ($rawCorrect[(string) $sIdx] ?? ($rawCorrect[$sIdx] ?? ($arrCorrect[$sIdx] ?? 'Benar')));
+                    $normMatrix[(string) $sIdx] = self::normalizeBinaryTfValue($val, 'Benar');
                 }
                 $correct = $normMatrix;
+            } elseif ($type === 'mcma') {
+                $options = $cleanOptions;
+                $correct = !empty($mcmaLetters) ? $mcmaLetters : ['A'];
+            } else {
+                $options = $cleanOptions;
+                $firstKey = !empty($validKeys) ? $validKeys[0] : 'A';
+                if (is_array($rawCorrect)) {
+                    $single = strtoupper(trim((string) ($rawCorrect[0] ?? $firstKey)));
+                } else {
+                    $single = strtoupper(trim((string) ($rawCorrect ?? $firstKey)));
+                }
+                if (preg_match('/^([A-E])(?:[\.\)\s]|$)/', $single, $lm)) {
+                    $single = $lm[1];
+                } elseif (!in_array($single, $validKeys, true)) {
+                    $single = $firstKey;
+                }
+                $correct = $single;
             }
 
             $imageIndex = (isset($rq['image_index']) && is_numeric($rq['image_index'])) ? (int) $rq['image_index'] : null;
@@ -867,7 +1042,7 @@ class AiQuestionService
 
         $payloadItems = [];
         foreach ($locallyRefined as $idx => $q) {
-            $payloadItems[] = [
+            $itemPayload = [
                 'index' => $idx,
                 'type' => $q['type'] ?? 'pg',
                 'text' => $q['text'] ?? '',
@@ -875,16 +1050,21 @@ class AiQuestionService
                 'correct_answer' => $q['correct_answer'] ?? 'A',
                 'explanation' => $q['explanation'] ?? '',
             ];
+            if (!empty($q['statements'])) {
+                $itemPayload['statements'] = $q['statements'];
+            }
+            $payloadItems[] = $itemPayload;
         }
 
         // Batch into groups of 15 so even 30-50+ questions refine without JSON truncation
         $batchPayloads = [];
         foreach (array_chunk($payloadItems, 15) as $chunk) {
-            $prompt = "Rapikan soal ujian berikut:\n"
+            $prompt = "Rapikan soal ujian berikut tanpa mengubah format tipe soal:\n"
                 . "1. Bersihkan typo OCR/PDF dan format pecahan/akar dengan KaTeX (\$...\$) sambil menjaga simbol himpunan/perbandingan dalam Unicode bersih.\n"
                 . "2. Pertahankan panah '→' bila sudah ada atau format langkah pembahasan dengan rapi.\n"
                 . "3. Jika explanation masih generik ('Pembahasan hasil ekstraksi berkas PDF.' atau 'Pembahasan belum tersedia.'), tuliskan pembahasan singkat yang jelas dan benar sesuai kunci jawaban.\n"
-                . "Kembalikan JSON valid: {\"questions\":[{\"index\":0,\"text\":\"...\",\"options\":{\"A\":\"...\"},\"explanation\":\"...\"}]}\n\n"
+                . "4. Untuk soal bertipe 'matrix_tf', rapikan tiap pernyataan pada field `statements` tanpa menghapus barisnya.\n"
+                . "Kembalikan JSON valid: {\"questions\":[{\"index\":0,\"text\":\"...\",\"options\":{\"A\":\"...\"},\"statements\":[],\"explanation\":\"...\"}]}\n\n"
                 . json_encode($chunk, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
             $batchPayloads[] = [['text' => $prompt]];
         }
@@ -910,7 +1090,13 @@ class AiQuestionService
                         if (!empty($aiItem['text'])) {
                             $locallyRefined[$idx]['text'] = trim((string) $aiItem['text']);
                         }
-                        if (!empty($aiItem['options']) && is_array($aiItem['options'])) {
+                        if (($locallyRefined[$idx]['type'] ?? 'pg') === 'matrix_tf' && !empty($aiItem['statements']) && is_array($aiItem['statements'])) {
+                            $cleanStmts = array_values(array_filter(array_map('trim', array_map('strval', $aiItem['statements'])), fn($s) => $s !== ''));
+                            if (!empty($cleanStmts)) {
+                                $locallyRefined[$idx]['statements'] = $cleanStmts;
+                                $locallyRefined[$idx]['options'] = $cleanStmts;
+                            }
+                        } elseif (!empty($aiItem['options']) && is_array($aiItem['options']) && ($locallyRefined[$idx]['type'] ?? 'pg') !== 'tf') {
                             $locallyRefined[$idx]['options'] = array_merge($locallyRefined[$idx]['options'], $aiItem['options']);
                         }
                         if (!empty($aiItem['explanation'])) {
