@@ -1664,6 +1664,62 @@ class CemerlangTryoutTest extends TestCase
         $this->assertEquals('smask', $meta[1]['type']);
         $this->assertEquals(2, $meta[2]['page']);
     }
+
+    public function test_scanned_30_question_pdf_recovers_all_30_when_initial_pass_stops_at_19(): void
+    {
+        \App\Services\AiQuestionService::saveApiKey('AQ.Test30RecoveryKey');
+
+        $pdfPath = tempnam(sys_get_temp_dir(), 'scan30_') . '.pdf';
+        file_put_contents($pdfPath, "%PDF-1.4\n%Mock scanned 30-question PDF\n%%EOF");
+
+        $first19 = [];
+        for ($n = 1; $n <= 19; $n++) {
+            $first19[] = [
+                'number' => $n,
+                'type' => 'pg',
+                'text' => "Soal scan nomor {$n}",
+                'options' => ['A' => '1', 'B' => '2'],
+                'correct_answer' => 'A',
+                'explanation' => "Pembahasan {$n}",
+            ];
+        }
+
+        $rest20to29 = [];
+        for ($n = 20; $n <= 29; $n++) {
+            $rest20to29[] = [
+                'number' => $n,
+                'type' => 'pg',
+                'text' => "Soal scan nomor {$n}",
+                'options' => ['A' => '1', 'B' => '2'],
+                'correct_answer' => 'B',
+                'explanation' => "Pembahasan {$n}",
+            ];
+        }
+
+        $last30 = [[
+            'number' => 30,
+            'type' => 'pg',
+            'text' => 'Soal scan nomor 30',
+            'options' => ['A' => '1', 'B' => '2'],
+            'correct_answer' => 'A',
+            'explanation' => 'Pembahasan 30',
+        ]];
+
+        \Illuminate\Support\Facades\Http::fake([
+            'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::sequence()
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 30, 'questions' => $first19])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 30, 'questions' => $rest20to29])]]]]]], 200)
+                ->push(['candidates' => [['content' => ['parts' => [['text' => json_encode(['last_question_number' => 30, 'questions' => $last30])]]]]]], 200),
+        ]);
+
+        // Even with completely empty rawText (100% scanned PDF), last_question_number=30 triggers batched recovery for 20..30
+        $res = \App\Services\AiQuestionService::extractQuestionsFromPdfWithAi($pdfPath, '', 'Paket 30 Soal');
+        @unlink($pdfPath);
+
+        $this->assertTrue($res['success']);
+        $this->assertCount(30, $res['questions']);
+        $this->assertEquals(range(1, 30), array_column($res['questions'], 'number'));
+    }
 }
 
 

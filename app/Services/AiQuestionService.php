@@ -68,8 +68,9 @@ class AiQuestionService
             . "   - PERHATIAN KHUSUS PECAHAN CAMPURAN: Bila ada angka bulat di depan pecahan bertingkat (misalnya `1` diikuti pecahan `1/5`), tulis sebagai pecahan campuran `\$1\\frac{1}{5}\$`, JANGAN pernah digabung menjadi `11/5` atau `14/5`!\n"
             . "6. Tuliskan pembahasan yang padat dan akurat (2-3 kalimat inti per soal) agar seluruh soal dan pembahasannya termuat lengkap.\n"
             . "7. Kembalikan HANYA JSON valid berurutan berdasarkan `number` (1, 2, 3, ...) dengan struktur:\n"
-            . '{"questions":[{"number":1,"page":1,"has_diagram":false,"image_index":null,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"statements":[],"correct_answer":"A","explanation":"..."}]}' . "\n"
+            . '{"last_question_number":1,"questions":[{"number":1,"page":1,"has_diagram":false,"image_index":null,"type":"pg","text":"...","options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"statements":[],"correct_answer":"A","explanation":"..."}]}' . "\n"
             . "Aturan field:\n"
+            . "- last_question_number: angka nomor soal TERAKHIR yang terlihat pada dokumen/bagian ini.\n"
             . "- type:\n"
             . "  * 'pg': Pilihan Ganda 1 jawaban.\n"
             . "  * 'mcma': Pilihan Ganda Kompleks >1 jawaban (correct_answer berupa array ['A','C']).\n"
@@ -316,9 +317,9 @@ class AiQuestionService
         $fileSize = filesize($pdfPath);
         $pageCount = self::getPdfPageCount($pdfPath);
 
-        // For multi-page large PDFs (>= 5 pages or > 16MB), split into overlapping 4-page PDFs using poppler-utils
-        // so 20, 30, 50+ question booklets extract in parallel without output truncation or timeout.
-        if (($pageCount >= 5 || ($fileSize !== false && $fileSize > 16 * 1024 * 1024)) && self::canSplitPdfPages()) {
+        // For multi-page PDFs (>= 3 pages or > 16MB), split into overlapping 2-3 page PDFs using poppler-utils
+        // so 20, 30, 50+ question booklets extract reliably without output truncation or attention fatigue.
+        if (($pageCount >= 3 || ($fileSize !== false && $fileSize > 16 * 1024 * 1024)) && self::canSplitPdfPages()) {
             $chunkResult = self::extractLargePdfInPageChunks($apiKey, $pdfPath, max(1, $pageCount), $rawText, $packageTitle, $extractedImages);
             if ($chunkResult !== null) {
                 return $chunkResult;
@@ -458,11 +459,10 @@ class AiQuestionService
                 return null;
             }
 
-            // Build overlapping 4-page ranges (stride 3, overlap 1) so questions split across pages remain intact
-            $windowSize = 4;
-            $stride = 3;
+            // For 3-5 pages use 2-page overlapping windows; for 6+ pages use 3-page overlapping windows (overlap 1 page)
+            $windowSize = count($singlePages) <= 5 ? 2 : 3;
+            $stride = max(1, $windowSize - 1);
             $batchPayloads = [];
-            $totalChunks = (int) ceil(max(1, count($singlePages) - 1) / $stride);
 
             for ($start = 0, $chunkIdx = 0; $start < count($singlePages); $start += $stride, $chunkIdx++) {
                 $slice = array_slice($singlePages, $start, $windowSize);
@@ -505,7 +505,7 @@ class AiQuestionService
                 return null;
             }
 
-            return self::executeBatchedPayloads($apiKey, $batchPayloads, $rawText);
+            return self::executeBatchedPayloads($apiKey, $batchPayloads, $rawText, $pdfPath, $extractedImages);
         } finally {
             foreach (glob($tmpDir . '/*.pdf') ?: [] as $f) {
                 @unlink($f);
@@ -591,27 +591,48 @@ class AiQuestionService
     }
 
     /**
-     * Execute multiple extraction payloads in parallel pools, merge, deduplicate, and recover missing numbers.
+     * Execute multiple extraction payloads in parallel pools, retry any failed chunks, deduplicate, and recover missing numbers.
      */
-    protected static function executeBatchedPayloads(string $apiKey, array $batchPayloads, string $rawText = ''): array
+    protected static function executeBatchedPayloads(string $apiKey, array $batchPayloads, string $rawText = '', ?string $fullPdfPath = null, array $extractedImages = []): array
     {
         $allRaw = [];
         $lastError = null;
+        $reportedLastNum = 0;
+        $failedPayloads = [];
 
-        // Run up to 3 concurrent requests per wave so we stay fast & polite on rate limits
-        foreach (array_chunk($batchPayloads, 3) as $wave) {
-            $responses = self::callGeminiBatch($apiKey, $wave, 90);
-            foreach ($responses as $res) {
+        // Run up to 2 concurrent requests per wave so we don't trip free-tier RPM/burst rate limits
+        foreach (array_chunk($batchPayloads, 2) as $wave) {
+            $responses = self::callGeminiBatch($apiKey, $wave, 95);
+            foreach ($responses as $rIdx => $res) {
                 if (!empty($res['success'])) {
                     $decoded = self::decodeJsonPayload($res['text']);
+                    $reportedLastNum = max($reportedLastNum, (int) ($decoded['last_question_number'] ?? 0));
                     $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
-                    if (is_array($rawQuestions)) {
+                    if (is_array($rawQuestions) && !empty($rawQuestions)) {
                         foreach ($rawQuestions as $rq) {
                             $allRaw[] = $rq;
                         }
+                    } else {
+                        $failedPayloads[] = $wave[$rIdx];
                     }
                 } else {
                     $lastError = $res['error'] ?? $lastError;
+                    $failedPayloads[] = $wave[$rIdx];
+                }
+            }
+        }
+
+        // Retry any failed/empty chunk sequentially once (protects against burst 429 or transient empty chunk)
+        foreach ($failedPayloads as $fParts) {
+            $retryRes = self::callGemini($apiKey, $fParts, 95);
+            if (!empty($retryRes['success'])) {
+                $decoded = self::decodeJsonPayload($retryRes['text']);
+                $reportedLastNum = max($reportedLastNum, (int) ($decoded['last_question_number'] ?? 0));
+                $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
+                if (is_array($rawQuestions)) {
+                    foreach ($rawQuestions as $rq) {
+                        $allRaw[] = $rq;
+                    }
                 }
             }
         }
@@ -625,25 +646,41 @@ class AiQuestionService
             ];
         }
 
-        // Check if any numbers are still missing across all batches and run batched recovery
-        $missingNums = self::detectMissingQuestionNumbers($normalized, $rawText);
+        // Check if any numbers are still missing across all batches and recover against the FULL document/chunks
+        $missingNums = self::detectMissingQuestionNumbers($normalized, $rawText, $reportedLastNum);
         if (!empty($missingNums)) {
+            $fullDocParts = null;
+            if ($fullPdfPath && file_exists($fullPdfPath) && filesize($fullPdfPath) <= 18 * 1024 * 1024) {
+                $fullDocParts = [
+                    ['text' => self::buildExtractionPrompt('PDF (.pdf)')],
+                    ['inline_data' => ['mime_type' => 'application/pdf', 'data' => base64_encode((string) file_get_contents($fullPdfPath))]],
+                ];
+                $fullDocParts = self::appendLabeledDiagramCandidates($fullDocParts, $extractedImages);
+            } elseif (trim($rawText) !== '') {
+                $fullDocParts = [
+                    ['text' => self::buildExtractionPrompt('Dokumen')],
+                    ['text' => "Konten teks lengkap:\n\n" . mb_substr($rawText, 0, 120000)],
+                ];
+            }
+
+            $recoveryBase = $fullDocParts ?: end($batchPayloads);
             $recoveryPayloads = [];
-            $baseParts = $batchPayloads[0];
-            foreach (array_slice(array_chunk($missingNums, 12), 0, 4) as $missGroup) {
+            foreach (array_slice(array_chunk($missingNums, 10), 0, 5) as $missGroup) {
                 $missStr = implode(', ', $missGroup);
-                $recParts = $baseParts;
+                $recParts = $recoveryBase;
                 $recParts[] = [
                     'text' => "PEMERIKSAAN KELENGKAPAN: Nomor soal [{$missStr}] belum terekstrak. Ekstrak soal nomor [{$missStr}] tersebut dalam JSON `{\"questions\":[...]}`.",
                 ];
                 $recoveryPayloads[] = $recParts;
             }
-            foreach (self::callGeminiBatch($apiKey, $recoveryPayloads, 75) as $recRes) {
-                if (!empty($recRes['success'])) {
-                    $recDecoded = self::decodeJsonPayload($recRes['text']);
-                    $recRaw = $recDecoded['questions'] ?? (is_array($recDecoded) && isset($recDecoded[0]) ? $recDecoded : []);
-                    if (is_array($recRaw) && !empty($recRaw)) {
-                        $normalized = self::normalizeAiQuestions(array_merge($normalized, $recRaw));
+            foreach (array_chunk($recoveryPayloads, 2) as $recWave) {
+                foreach (self::callGeminiBatch($apiKey, $recWave, 85) as $recRes) {
+                    if (!empty($recRes['success'])) {
+                        $recDecoded = self::decodeJsonPayload($recRes['text']);
+                        $recRaw = $recDecoded['questions'] ?? (is_array($recDecoded) && isset($recDecoded[0]) ? $recDecoded : []);
+                        if (is_array($recRaw) && !empty($recRaw)) {
+                            $normalized = self::normalizeAiQuestions(array_merge($normalized, $recRaw));
+                        }
                     }
                 }
             }
@@ -672,14 +709,15 @@ class AiQuestionService
         }
 
         $decoded = self::decodeJsonPayload($response['text']);
+        $reportedLastNum = (int) ($decoded['last_question_number'] ?? 0);
         $rawQuestions = $decoded['questions'] ?? (is_array($decoded) && isset($decoded[0]) ? $decoded : []);
         $normalized = is_array($rawQuestions) ? self::normalizeAiQuestions($rawQuestions) : [];
 
         if (!empty($normalized)) {
-            $missingNums = self::detectMissingQuestionNumbers($normalized, $rawText);
+            $missingNums = self::detectMissingQuestionNumbers($normalized, $rawText, $reportedLastNum);
             if (!empty($missingNums)) {
                 $recoveryPayloads = [];
-                foreach (array_slice(array_chunk($missingNums, 12), 0, 4) as $missGroup) {
+                foreach (array_slice(array_chunk($missingNums, 10), 0, 5) as $missGroup) {
                     $missingStr = implode(', ', $missGroup);
                     $recoveryParts = $parts;
                     $recoveryParts[] = [
@@ -690,12 +728,14 @@ class AiQuestionService
                     $recoveryPayloads[] = $recoveryParts;
                 }
 
-                foreach (self::callGeminiBatch($apiKey, $recoveryPayloads, 75) as $recRes) {
-                    if (!empty($recRes['success'])) {
-                        $recDecoded = self::decodeJsonPayload($recRes['text']);
-                        $recRaw = $recDecoded['questions'] ?? (is_array($recDecoded) && isset($recDecoded[0]) ? $recDecoded : []);
-                        if (is_array($recRaw) && !empty($recRaw)) {
-                            $normalized = self::normalizeAiQuestions(array_merge($normalized, $recRaw));
+                foreach (array_chunk($recoveryPayloads, 2) as $recWave) {
+                    foreach (self::callGeminiBatch($apiKey, $recWave, 85) as $recRes) {
+                        if (!empty($recRes['success'])) {
+                            $recDecoded = self::decodeJsonPayload($recRes['text']);
+                            $recRaw = $recDecoded['questions'] ?? (is_array($recDecoded) && isset($recDecoded[0]) ? $recDecoded : []);
+                            if (is_array($recRaw) && !empty($recRaw)) {
+                                $normalized = self::normalizeAiQuestions(array_merge($normalized, $recRaw));
+                            }
                         }
                     }
                 }
@@ -710,9 +750,9 @@ class AiQuestionService
     }
 
     /**
-     * Identify missing sequential question numbers (1..N) by comparing extracted numbers against raw text & gaps.
+     * Identify missing sequential question numbers (1..N) by comparing extracted numbers against raw text, AI last_question_number, & gaps.
      */
-    protected static function detectMissingQuestionNumbers(array $questions, string $rawText): array
+    protected static function detectMissingQuestionNumbers(array $questions, string $rawText, int $reportedLastNum = 0): array
     {
         $extractedNums = [];
         $maxExtracted = 0;
@@ -728,20 +768,22 @@ class AiQuestionService
 
         // Detect sequential question numbers present in rawText (if text layer exists)
         $textMax = 0;
-        if (trim($rawText) !== '' && preg_match_all('/(?:^|\n)\s*(?:Soal\s*(?:No\.?\s*)?)?(\d{1,3})[\.\)]\s+\S/mu', $rawText, $m)) {
+        if (trim($rawText) !== '' && preg_match_all('/(?:^|\n)\s*(?:Soal\s*(?:No\.?\s*)?|No\.?\s*)?(\d{1,3})[\.\)](?:\s|$)/mu', $rawText, $m)) {
             $candidates = array_values(array_unique(array_map('intval', $m[1])));
             sort($candidates);
-            // Count contiguous sequence from 1 (allowing small gaps up to 4) to ignore years like 2024 or values like 23
+            // Count contiguous sequence from 1 (allowing gaps up to 10 when many questions exist) to ignore years like 2024
             $seqMax = 0;
+            $jumpAllowance = count($candidates) >= 8 ? 10 : 5;
             foreach ($candidates as $c) {
-                if ($c >= 1 && $c <= 150 && $c <= max(5, $seqMax + 5)) {
+                if ($c >= 1 && $c <= 150 && $c <= max(5, $seqMax + $jumpAllowance)) {
                     $seqMax = max($seqMax, $c);
                 }
             }
             $textMax = $seqMax;
         }
 
-        $targetMax = max($maxExtracted, $textMax);
+        $safeReported = ($reportedLastNum >= 2 && $reportedLastNum <= 150) ? $reportedLastNum : 0;
+        $targetMax = max($maxExtracted, $textMax, $safeReported);
         if ($targetMax < 2 || $targetMax > 150) {
             return [];
         }
